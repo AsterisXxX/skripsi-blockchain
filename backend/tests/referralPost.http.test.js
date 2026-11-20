@@ -616,3 +616,128 @@ test("GET missing legacy registry fails closed", async () => {
   assert.equal(result.code, 404);
   assert.equal(minioReads, beforeMinio);
 });
+// M16 acceptance: isolated frontend crypto + actual HTTP route.
+// Uses in-memory SQLite, mocked MinIO/Fabric and synthetic identity.
+// No real production dependencies or credentials.
+test("M16 isolated E2E: encrypt POST verified GET decrypt", async () => {
+  const {
+    generateHospitalKeys,
+    encryptFHIR,
+    decryptFHIR,
+  } = await import(
+    "../../frontend/src/services/cryptoService.js"
+  );
+
+  const referralId = "REF-M16-ISOLATED-E2E-001";
+
+  // Temporary key pair. Never exported or persisted.
+  const receiverKeys = await generateHospitalKeys();
+
+  assert.equal(receiverKeys.publicKey.type, "public");
+  assert.equal(receiverKeys.privateKey.type, "private");
+  assert.equal(receiverKeys.privateKey.extractable, false);
+
+  // Synthetic FHIR only. No real patient information.
+  const originalFHIR = {
+    resourceType: "Bundle",
+    type: "collection",
+    entry: [
+      {
+        fullUrl: "urn:uuid:00000000-0000-4000-8000-000000000016",
+        resource: {
+          resourceType: "Patient",
+          id: "synthetic-m16-patient",
+          name: [{ text: "Synthetic Test Only" }],
+        },
+      },
+    ],
+  };
+
+  // Real frontend encryption implementation.
+  const payload = await encryptFHIR(
+    originalFHIR,
+    receiverKeys.publicKey,
+  );
+
+  assert.equal(payload.version, 1);
+
+  assert.equal(
+    payload.algorithm,
+    "AES-256-GCM + ECDH-P256 + HKDF-SHA256",
+  );
+
+  const calculatedHash = createHash("sha256")
+    .update(Buffer.from(payload.ciphertext, "base64"))
+    .digest("hex");
+
+  assert.equal(calculatedHash, payload.documentHash);
+
+  // Actual Express POST route, mocked external dependencies.
+  const submitted = await post(
+    requestBody({
+      referralId,
+      patientId: "SYNTH-M16-PATIENT",
+      targetDepartmentId: "poli_umum_org2",
+      payload,
+    }),
+  );
+
+  assert.equal(submitted.code, 201);
+  assert.equal(submitted.body.status, "stored_hybrid");
+  assert.equal(
+    submitted.body.documentHash,
+    payload.documentHash,
+  );
+
+  const stored = db.prepare(`
+    SELECT status, document_hash
+    FROM referral_registry
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  assert.equal(stored?.status, "committed");
+  assert.equal(stored.document_hash, payload.documentHash);
+
+  assert.equal(
+    objects.has(`referrals/${referralId}.json`),
+    true,
+  );
+
+  assert.equal(
+    ledgerRecords.get(referralId)?.recordHash,
+    payload.documentHash,
+  );
+
+  // Switch synthetic identity to authorized Org2 receiver.
+  useReceiver("doctor-umum", "org2");
+
+  const verified = await getVerified(referralId);
+
+  assert.equal(verified.code, 200);
+  assert.equal(verified.body.verified, true);
+  assert.equal(
+    verified.body.status,
+    "integrity_verified",
+  );
+
+  assert.equal(
+    verified.body.payload.documentHash,
+    payload.documentHash,
+  );
+
+  // Real frontend decryption implementation.
+  const restoredFHIR = await decryptFHIR(
+    verified.body.payload,
+    receiverKeys.privateKey,
+    payload.documentHash,
+  );
+
+  assert.deepEqual(restoredFHIR, originalFHIR);
+
+  console.log("M16_E2E_ENCRYPT=PASS");
+  console.log("M16_E2E_POST=PASS");
+  console.log("M16_E2E_HYBRID_MOCK=PASS");
+  console.log("M16_E2E_VERIFIED_GET=PASS");
+  console.log("M16_E2E_DECRYPT=PASS");
+  console.log("M16_E2E_FHIR_MATCH=PASS");
+});
