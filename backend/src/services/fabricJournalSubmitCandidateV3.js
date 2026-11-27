@@ -8,11 +8,10 @@
  */
 
 import {
-  evaluateFabricJournalPolicyV3,
-} from "./fabricJournalIntegrationPolicyV3.js";
+  coordinateFabricSubmissionCandidateV3,
+} from "./fabricSubmissionCoordinatorCandidateV3.js";
 
 import {
-  prepareFabricSubmissionV3,
   findFabricSubmissionV3,
 } from "./fabricSubmissionJournalV3.js";
 
@@ -77,72 +76,19 @@ export async function submitPreparedReferralCandidateV3({
     throw new Error("JOURNAL_CANDIDATE_EXISTING_ATTEMPT");
   }
 
-  const transaction = contract.createTransaction(
-    "CreateReferral"
-  );
-
-  if (
-    !transaction ||
-    typeof transaction.getTransactionId !== "function" ||
-    typeof transaction.setEndorsingOrganizations !== "function" ||
-    typeof transaction.submit !== "function"
-  ) {
-    throw new Error("JOURNAL_CANDIDATE_INVALID_TRANSACTION");
-  }
-
-  transaction.setEndorsingOrganizations(
-    "Org1MSP",
-    "Org2MSP"
-  );
-
-  const transactionId = transaction.getTransactionId();
-
-  evaluateFabricJournalPolicyV3({
-    mode,
+  // Use the same atomic admission and TxID ownership
+  // path as the unified submission coordinator.
+  // The coordinator validates journal policy using
+  // the actual SDK-generated TxID BEFORE durable claim.
+  return coordinateFabricSubmissionCandidateV3({
+    db,
+    contract,
+    owner: "journal",
     referralId,
-    transactionId,
+    patientId,
+    receiverId,
     documentHash,
     timestamp,
-    registry,
     storageConfirmed,
-  });
-
-  // Synchronous durable journal preparation.
-  // If this throws, transaction.submit() is never called.
-  const journal = prepareFabricSubmissionV3(db, {
-    referralId,
-    transactionId,
-    documentHash,
-    timestamp,
-  });
-
-  if (
-    journal.status !== "prepared" ||
-    journal.transactionId !== transactionId
-  ) {
-    throw new Error("JOURNAL_CANDIDATE_PREPARATION_MISMATCH");
-  }
-
-  try {
-    await transaction.submit(
-      referralId,
-      patientId,
-      receiverId,
-      documentHash,
-      timestamp
-    );
-  } catch {
-    // Do not leak SDK error objects, which may
-    // contain arguments or patient identifiers.
-    // Journal remains prepared; never auto-retry.
-    throw new Error("FABRIC_SUBMISSION_UNCONFIRMED");
-  }
-
-  return Object.freeze({
-    referralId,
-    transactionId,
-    status: "pending_evidence",
-    allowRegistryCommit: false,
-    allowFabricRetry: false,
   });
 }

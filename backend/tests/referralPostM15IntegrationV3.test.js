@@ -1,3 +1,4 @@
+import { afterEach } from "node:test";
 import test, {
   before,
   beforeEach,
@@ -549,6 +550,7 @@ before(async () => {
 });
 
 beforeEach(() => {
+  db.exec("SAVEPOINT m17_http_test_case");
   skipAdmission85A = false;
   unknownOutcome85A = false;
   calls85A.created = 0;
@@ -601,6 +603,17 @@ after(async () => {
     });
   }
   db.close();
+});
+
+
+// M17: isolate each integration test while preserving
+// foreign keys and immutable submission records.
+afterEach(() => {
+  try {
+    db.exec("ROLLBACK TO SAVEPOINT m17_http_test_case");
+  } finally {
+    db.exec("RELEASE SAVEPOINT m17_http_test_case");
+  }
 });
 
 const ciphertext = Buffer.from(
@@ -658,15 +671,33 @@ function registry() {
   `).get();
 }
 
-test("POST success: MinIO + Fabric + registry committed", async () => {
+test("M17 contract: v1 POST persists evidence without premature commit", async () => {
   const result = await post();
 
-  assert.equal(result.code, 201);
-  assert.equal(result.body.status, "stored_hybrid");
-  assert.equal(registry().status, "committed");
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(result.body.allowFabricRetry, false);
+  assert.equal(result.body.allowRegistryCommit, false);
+
+  assert.equal(registry().status, "pending_ledger");
   assert.equal(registry().document_hash, hash);
+  assert.equal(registry().fabric_transaction_id, null);
   assert.equal(objects.size, 1);
-  assert.equal(ledgerRecords.size, 1);
+
+  const admission = db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM fabric_submission_admission_candidate_v3
+    WHERE referral_id = ?
+  `).get("REF-POST-TEST");
+
+  const ownership = db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM fabric_submission_ownership_txid_candidate_v3
+    WHERE referral_id = ?
+  `).get("REF-POST-TEST");
+
+  assert.equal(admission.total, 1);
+  assert.equal(ownership.total, 1);
 });
 
 test("POST rejects invalid target department", async () => {
@@ -999,17 +1030,29 @@ test("M15 POST v2: default legacy gate rejects before writes", async () => {
   assertV2HttpNoWrites();
 });
 
-test("M15 POST v2: valid registry-bound referral committed", async () => {
+test("M17 contract: v2 POST persists evidence without premature commit", async () => {
   const payload = await makeV2HttpPayload();
   process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
 
   const result = await post(requestBody({ payload }));
 
-  assert.equal(result.code, 201);
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(result.body.allowRegistryCommit, false);
+  assert.equal(result.body.allowFabricRetry, false);
+
   assert.equal(registry().document_hash, payload.documentHash);
-  assert.equal(registry().status, "committed");
+  assert.equal(registry().status, "pending_ledger");
+  assert.equal(registry().fabric_transaction_id, null);
   assert.equal(objects.size, 1);
-  assert.equal(ledgerRecords.size, 1);
+
+  const ownership = db.prepare(`
+    SELECT COUNT(*) AS total
+    FROM fabric_submission_ownership_txid_candidate_v3
+    WHERE referral_id = ?
+  `).get("REF-POST-TEST");
+
+  assert.equal(ownership.total, 1);
 });
 
 test("M15 POST v2: legacy downgrade rejected", async () => {

@@ -8,6 +8,15 @@ const databaseDir = join(homedir(), ".local", "share", "nexusmed");
 mkdirSync(databaseDir, { recursive: true, mode: 0o700 });
 
 const isTest = process.env.NODE_ENV === "test";
+const isStaging = process.env.NODE_ENV === "staging";
+
+if (isStaging && (
+  process.env.WSL_DISTRO_NAME !== "NEXUSMED-M17" ||
+  process.env.HOME !== "/home/nexus/nexusmed-m17/data/backend-home" ||
+  process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED !== "true"
+)) {
+  throw new Error("M17_STAGING_DATABASE_RUNTIME_REJECTED");
+}
 
 if (
   isTest &&
@@ -18,11 +27,11 @@ if (
   );
 }
 
-const databasePath = isTest
+const databasePath = (isTest || isStaging)
   ? join(databaseDir, "test", "auth-test.db")
   : join(databaseDir, "auth.db");
 
-if (isTest) {
+if (isTest || isStaging) {
   mkdirSync(join(databaseDir, "test"), {
     recursive: true,
     mode: 0o700
