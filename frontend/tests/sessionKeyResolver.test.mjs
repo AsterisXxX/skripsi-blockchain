@@ -71,6 +71,10 @@ try {
     });
 
     assert.equal(result.role, "org1");
+    assert.equal(result.institutionId, receiver.institutionId);
+    assert.equal(result.keyId, activeKeyId);
+    assert.equal(result.version, 1);
+    assert.equal(result.fingerprint, fingerprint);
     assert.equal(result.publicKey.type, "public");
     assert.equal(result.privateKey, null);
 
@@ -92,6 +96,10 @@ try {
     const result = await resolveSessionKeys(receiver);
 
     assert.equal(result.role, "org2");
+    assert.equal(result.institutionId, receiver.institutionId);
+    assert.equal(result.keyId, activeKeyId);
+    assert.equal(result.version, 1);
+    assert.equal(result.fingerprint, fingerprint);
     assert.equal(result.privateKey.type, "private");
     assert.equal(result.privateKey.extractable, false);
   });

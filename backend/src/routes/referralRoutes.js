@@ -1,6 +1,15 @@
 import { Router } from "express";
 import db from "../config/database.js";
 import {
+  decideFabricJournalPathV3,
+} from "../services/fabricJournalDowngradeGuardV3.js";
+import {
+  executeFabricJournalGatewayV3,
+} from "../services/fabricJournalGatewayAdapterV3.js";
+import {
+  createJournalGatewayV3,
+} from "../services/fabricJournalGatewayFactoryV3.js";
+import {
   createReferralIntent,
   markLedgerCommitted,
 } from "../services/referralRegistryService.js";
@@ -11,7 +20,13 @@ import {
   createReferralAccessGuard,
 } from "../middleware/referralAccess.js";
 
-import { createHash } from "node:crypto";
+import {
+  validateNewReferralPreflight,
+} from "../services/referralWritePreflight.js";
+import {
+  calculateReferralDocumentHash,
+  verifyReferralDocumentHash,
+} from "../services/versionedReferralIntegrity.js";
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
@@ -80,6 +95,20 @@ router.get(
 
 router.post("/referrals", requireRole("org1"), async (req, res) => {
   try {
+    // M15: reject invalid journal configuration before
+    // creating a registry intent or writing to MinIO.
+    const journalMode =
+      process.env.NEXUSMED_FABRIC_JOURNAL_MODE ?? "disabled";
+
+    if (
+      journalMode !== "disabled" &&
+      journalMode !== "prepare_only"
+    ) {
+      console.error("FABRIC_JOURNAL_INVALID_CONFIGURATION");
+      return res.status(503).json({
+        error: "Konfigurasi journal Fabric tidak valid.",
+      });
+    }
     const {
       referralId,
       patientId,
@@ -125,40 +154,56 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       });
     }
 
-    if (
-      !payload ||
-      payload.version !== 1 ||
-      payload.algorithm !== "AES-256-GCM + ECDH-P256 + HKDF-SHA256" ||
-      !payload.ciphertext ||
-      !payload.iv ||
-      !payload.wrappedKey ||
-      !payload.wrapIv ||
-      !payload.salt ||
-      !payload.ephemeralPublicKey
-    ) {
-      return res.status(400).json({
-        error: "Encrypted payload tidak lengkap.",
-      });
+    // Preserve the existing structural requirements for v1.
+    // The version policy below controls whether v1 or v2
+    // submissions are allowed.
+    if (payload?.version === 1) {
+      if (
+        payload.algorithm !==
+          "AES-256-GCM + ECDH-P256 + HKDF-SHA256" ||
+        !payload.ciphertext ||
+        !payload.iv ||
+        !payload.wrappedKey ||
+        !payload.wrapIv ||
+        !payload.salt ||
+        !payload.ephemeralPublicKey
+      ) {
+        return res.status(400).json({
+          error: "Encrypted payload tidak lengkap.",
+        });
+      }
+
+      try {
+        decodeBase64(payload.ciphertext);
+      } catch (error) {
+        return res.status(400).json({
+          error: error.message,
+        });
+      }
     }
 
-    let ciphertext;
+    let hash;
 
     try {
-      ciphertext = decodeBase64(payload.ciphertext);
-    } catch (error) {
-      return res.status(400).json({
-        error: error.message,
+      const preflight = validateNewReferralPreflight({
+        db,
+        payload,
+        receiverInstitutionId,
+        env: process.env,
       });
-    }
 
-    const hash = createHash("sha256").update(ciphertext).digest("hex");
+      hash = preflight.documentHash;
+    } catch (error) {
+      if (error.message === "INVALID_REFERRAL_WRITE_MODE") {
+        console.error("Referral write policy configuration invalid.");
 
-    if (
-      typeof payload.documentHash !== "string" ||
-      hash !== payload.documentHash
-    ) {
+        return res.status(503).json({
+          error: "Kebijakan penerimaan rujukan tidak tersedia.",
+        });
+      }
+
       return res.status(400).json({
-        error: "Hash ciphertext tidak sesuai.",
+        error: "Encrypted payload gagal divalidasi.",
       });
     }
 
@@ -240,6 +285,53 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
     let ledger;
 
     try {
+      // M15 Phase 1: routing selection only.
+      // The candidate Gateway is deliberately NOT wired yet.
+      const journalDecision = decideFabricJournalPathV3({
+        db,
+        referralId,
+        mode: journalMode,
+      });
+
+      if (journalDecision.path === "journal_candidate") {
+        try {
+          // M15 Phase 2A: adapter wiring only.
+          // A real Gateway is deliberately NOT available.
+          // HTTP tests mock this adapter dependency.
+          await executeFabricJournalGatewayV3({
+            db,
+            mode: "prepare_only",
+            storageConfirmed: true,
+            referralId,
+            patientId,
+            receiverId: "Org2MSP",
+            documentHash: hash,
+            timestamp: document.storedAt,
+            gatewayFactory: createJournalGatewayV3,
+          });
+        } catch {
+          // No raw SDK errors or patient identifiers.
+          console.error(
+            "FABRIC_OPERATION_UNCONFIRMED phase=journal_candidate"
+          );
+        }
+      }
+
+      if (journalDecision.path !== "legacy") {
+        // Never fall back to legacy submission when a journal
+        // exists or when journal mode requires preparation.
+        // Phase 1 does not create or submit a transaction.
+        return res.status(202).json({
+          status: "pending_ledger",
+          referralId,
+          objectKey: key,
+          documentHash: hash,
+          message:
+            "Pengiriman Fabric belum dijalankan atau belum " +
+            "terkonfirmasi. Diperlukan rekonsiliasi sebelum retry.",
+        });
+      }
+
       ledger = await createReferralOnFabric({
         referralId,
         patientId,
@@ -264,8 +356,10 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
         referralId,
         ledger.transactionId,
       );
-    } catch (fabricError) {
-      console.error("Commit Fabric belum terkonfirmasi:", fabricError);
+    } catch {
+      // Never log raw Fabric SDK errors: they may contain
+      // proposal arguments, patient identifiers, or stacks.
+      console.error("FABRIC_OPERATION_UNCONFIRMED phase=submission_or_evidence");
 
       return res.status(202).json({
         status: "pending_ledger",
@@ -329,11 +423,20 @@ router.get(
       });
     }
 
-    const ciphertext = decodeBase64(document.payload.ciphertext);
+    // Read-only verification supports both historical v1
+    // and canonical-envelope v2 integrity contracts.
+    let calculatedHash;
 
-    const calculatedHash = createHash("sha256")
-      .update(ciphertext)
-      .digest("hex");
+    try {
+      calculatedHash = calculateReferralDocumentHash(
+        document.payload
+      );
+    } catch {
+      return res.status(422).json({
+        status: "invalid_document",
+        error: "Format encrypted envelope tidak valid.",
+      });
+    }
 
     let ledger;
 
@@ -351,8 +454,20 @@ router.get(
     const ledgerHash = ledger.recordHash;
     const payloadHash = document.payload.documentHash;
 
+    let envelopeVerified = false;
+
+    try {
+      envelopeVerified = verifyReferralDocumentHash(
+        document.payload,
+        req.referralMetadata.document_hash
+      ).verified;
+    } catch {
+      // Fail closed without changing the HTTP response contract.
+    }
+
     const isValid =
       ledger.referralId === id &&
+      envelopeVerified &&
       calculatedHash === ledgerHash &&
       calculatedHash === payloadHash &&
       calculatedHash === req.referralMetadata.document_hash;

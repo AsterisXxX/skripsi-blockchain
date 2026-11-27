@@ -1,24 +1,7 @@
-import { createHash } from "node:crypto";
-
-function decodeCanonicalBase64(value) {
-  if (
-    typeof value !== "string" ||
-    !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
-  ) {
-    throw new Error("INVALID_BASE64");
-  }
-
-  const bytes = Buffer.from(value, "base64");
-
-  if (
-    bytes.length === 0 ||
-    bytes.toString("base64") !== value
-  ) {
-    throw new Error("INVALID_BASE64");
-  }
-
-  return bytes;
-}
+import {
+  calculateReferralDocumentHash,
+  verifyReferralDocumentHash,
+} from "./versionedReferralIntegrity.js";
 
 /**
  * Read-only reconciliation.
@@ -104,13 +87,10 @@ export async function inspectReferralReconciliation({
       throw new Error("INVALID_DOCUMENT");
     }
 
-    const ciphertext = decodeCanonicalBase64(
-      document.payload.ciphertext,
+    // Calculate according to the stored envelope version.
+    calculatedHash = calculateReferralDocumentHash(
+      document.payload,
     );
-
-    calculatedHash = createHash("sha256")
-      .update(ciphertext)
-      .digest("hex");
   } catch {
     return {
       status: "storage_invalid",
@@ -125,6 +105,22 @@ export async function inspectReferralReconciliation({
   ) {
     return {
       status: "storage_hash_mismatch",
+      referralId,
+      registryStatus: registry.status,
+    };
+  }
+
+  // Verify the complete envelope contract.
+  // For v2 this also checks the ephemeral P-256 point.
+  // Historical verification does not require an active key.
+  try {
+    verifyReferralDocumentHash(
+      document.payload,
+      registry.document_hash,
+    );
+  } catch {
+    return {
+      status: "storage_invalid",
       referralId,
       registryStatus: registry.status,
     };

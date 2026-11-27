@@ -44,6 +44,7 @@ function fixture({
   const document = {
     referralId,
     payload: {
+      version: 1,
       ciphertext: ciphertext.toString("base64"),
       documentHash: hash,
     },
