@@ -1,9 +1,17 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { decryptFHIR } from "../services/cryptoService";
+import {
+  decryptVerifiedReferral,
+} from "../services/decryptVerifiedReferral";
 import { Link } from "react-router-dom";
 import { getVerifiedReferral } from "../services/api";
 
-export default function Org2Dashboard({ receiverPrivateKey }) {
+export default function Org2Dashboard({
+  receiverPrivateKey,
+  user = null,
+  registryMode = false,
+  sessionIdentity = null,
+}) {
   const [id, setId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -12,20 +20,25 @@ export default function Org2Dashboard({ receiverPrivateKey }) {
 
   const lifecycle = useRef({
     key: receiverPrivateKey,
+    sessionIdentity,
     generation: 0,
     mounted: true,
   });
 
   useLayoutEffect(() => {
-    if (lifecycle.current.key !== receiverPrivateKey) {
+    if (
+      lifecycle.current.key !== receiverPrivateKey ||
+      lifecycle.current.sessionIdentity !== sessionIdentity
+    ) {
       lifecycle.current.key = receiverPrivateKey;
+      lifecycle.current.sessionIdentity = sessionIdentity;
       lifecycle.current.generation += 1;
       setRecord(null);
       setFhir(null);
       setBusy(false);
       setError("");
     }
-  }, [receiverPrivateKey]);
+  }, [receiverPrivateKey, sessionIdentity]);
 
   useLayoutEffect(() => {
     const currentLifecycle = lifecycle.current;
@@ -50,6 +63,7 @@ export default function Org2Dashboard({ receiverPrivateKey }) {
       lifecycle.current.mounted &&
       lifecycle.current.generation === generation &&
       lifecycle.current.key === receiverPrivateKey &&
+      lifecycle.current.sessionIdentity === sessionIdentity &&
       Boolean(receiverPrivateKey);
 
     try {
@@ -69,13 +83,29 @@ export default function Org2Dashboard({ receiverPrivateKey }) {
 
       console.log("[Org2] Verifikasi selesai:", verified.status);
 
+      // Explicit allowlist: unknown envelopes never reach legacy crypto.
+      const envelopeVersion = verified.payload?.version;
+
+      if (envelopeVersion !== 1 && envelopeVersion !== 2) {
+        throw new Error("Unsupported referral envelope version");
+      }
+
+      if (!registryMode && envelopeVersion !== 1) {
+        throw new Error("Envelope v2 requires institutional registry mode");
+      }
+
       console.log("[Org2] Memulai dekripsi...");
 
-      const output = await decryptFHIR(
-        verified.payload,
-        receiverPrivateKey,
-        verified.ledgerHash,
-      );
+      const output =
+        registryMode && envelopeVersion === 2
+          ? await decryptVerifiedReferral(user, verified, {
+              legacyPrivateKey: receiverPrivateKey,
+            })
+          : await decryptFHIR(
+              verified.payload,
+              receiverPrivateKey,
+              verified.ledgerHash,
+            );
 
       if (!isCurrent()) return;
 

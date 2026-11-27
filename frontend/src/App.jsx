@@ -342,6 +342,9 @@ export default function App() {
                   )}
                   <Org2Dashboard
                     receiverPrivateKey={receiverKeys?.privateKey}
+                    user={user}
+                    registryMode={REGISTRY_MODE}
+                    sessionIdentity={sessionIdentity}
                   />
                 </>
               </ProtectedRoute>

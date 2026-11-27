@@ -6,10 +6,13 @@ import test, {
 } from "node:test";
 
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { Readable } from "node:stream";
 import Database from "better-sqlite3";
 import express from "express";
+import {
+  executeFabricJournalGatewayV3 as realJournalAdapter56B,
+} from "../src/services/fabricJournalGatewayAdapterV3.js";
 
 const db = new Database(":memory:");
 db.pragma("foreign_keys = ON");
@@ -92,6 +95,19 @@ db.exec(`
     ('doctor-umum', 'poli_umum_org2', NULL),
     ('doctor-saraf', 'poli_saraf_org2', NULL),
     ('doctor-org3', 'poli_umum_org3', NULL);
+`);
+
+
+db.exec(`
+  CREATE TABLE institution_public_keys (
+    key_id TEXT PRIMARY KEY,
+    institution_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    public_key_jwk TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    retired_at TEXT
+  );
 `);
 
 const objects = new Map();
@@ -187,6 +203,145 @@ async function getReferralFromFabric(referralId) {
   return result;
 }
 
+let journalAdapterCalls = 0;
+let journalAdapterFault = false;
+
+let useRealJournalAdapter56B = false;
+let fakeJournalSubmitFailure56B = false;
+
+const gatewayCalls56B = {
+  factory: 0,
+  created: 0,
+  submitted: 0,
+  disconnected: 0,
+};
+
+const TXID_56B = "b".repeat(64);
+
+async function fakeJournalGatewayFactory56B() {
+  gatewayCalls56B.factory++;
+
+  return {
+    async getNetwork(channel) {
+      assert.equal(channel, "referralchannel");
+
+      return {
+        getContract(chaincode) {
+          assert.equal(chaincode, "rujukan");
+
+          return {
+            createTransaction(method) {
+              gatewayCalls56B.created++;
+              assert.equal(method, "CreateReferral");
+
+              return {
+                setEndorsingOrganizations(...orgs) {
+                  assert.deepEqual(
+                    orgs,
+                    ["Org1MSP", "Org2MSP"]
+                  );
+                },
+
+                getTransactionId() {
+                  return TXID_56B;
+                },
+
+                async submit(...args) {
+                  gatewayCalls56B.submitted++;
+
+                  const saved = db.prepare(`
+                    SELECT transaction_id, status,
+                           document_hash
+                    FROM fabric_submission_journal_v3
+                    WHERE referral_id = ?
+                  `).get(args[0]);
+
+                  assert.equal(
+                    saved.transaction_id,
+                    TXID_56B
+                  );
+                  assert.equal(saved.status, "prepared");
+                  assert.equal(
+                    saved.document_hash,
+                    args[3]
+                  );
+
+                  if (fakeJournalSubmitFailure56B) {
+                    throw new Error(
+                      "SYNTHETIC_PRIVATE_PATIENT_056B"
+                    );
+                  }
+
+                  return Buffer.from(
+                    "synthetic-submit-response"
+                  );
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+
+    async disconnect() {
+      gatewayCalls56B.disconnected++;
+    },
+  };
+}
+
+mock.module(
+  new URL(
+    "../src/services/fabricJournalGatewayAdapterV3.js",
+    import.meta.url
+  ),
+  {
+    namedExports: {
+      async executeFabricJournalGatewayV3(input) {
+        journalAdapterCalls++;
+
+        if (useRealJournalAdapter56B) {
+          return realJournalAdapter56B(input);
+        }
+
+        assert.equal(input.mode, "prepare_only");
+        assert.equal(input.storageConfirmed, true);
+        assert.equal(typeof input.gatewayFactory, "function");
+
+        if (journalAdapterFault) {
+          throw new Error("SYNTHETIC_SECRET_PATIENT_055");
+        }
+
+        // HTTP integration mock only.
+        // This does not claim a durable journal or commit.
+        return {
+          path: "journal_candidate",
+          status: "pending_evidence",
+          allowRegistryCommit: false,
+          allowFabricRetry: false,
+        };
+      },
+    },
+  }
+);
+
+mock.module(
+  new URL(
+    "../src/services/fabricJournalGatewayFactoryV3.js",
+    import.meta.url
+  ),
+  {
+    namedExports: {
+      async createJournalGatewayV3() {
+        if (!useRealJournalAdapter56B) {
+          throw new Error("M15_GATEWAY_NOT_CONFIGURED");
+        }
+
+        return fakeJournalGatewayFactory56B();
+      },
+    },
+  }
+);
+
 // Mock dependencies BEFORE importing the actual route.
 mock.module(
   new URL("../src/config/database.js", import.meta.url),
@@ -263,6 +418,17 @@ before(async () => {
 });
 
 beforeEach(() => {
+  db.prepare("DELETE FROM institution_public_keys").run();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "legacy";
+  delete process.env.NEXUSMED_FABRIC_JOURNAL_MODE;
+  journalAdapterCalls = 0;
+  journalAdapterFault = false;
+  useRealJournalAdapter56B = false;
+  fakeJournalSubmitFailure56B = false;
+
+  for (const key of Object.keys(gatewayCalls56B)) {
+    gatewayCalls56B[key] = 0;
+  }
   db.prepare("DELETE FROM referral_registry").run();
 
   objects.clear();
@@ -616,6 +782,538 @@ test("GET missing legacy registry fails closed", async () => {
   assert.equal(result.code, 404);
   assert.equal(minioReads, beforeMinio);
 });
+
+
+// === M15 REAL ROUTE V2 TESTS ===
+// SQLite and storage are mocked by this existing HTTP harness.
+
+async function makeV2HttpPayload() {
+  const pair = await webcrypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    ["deriveBits"]
+  );
+
+  const jwk = await webcrypto.subtle.exportKey(
+    "jwk",
+    pair.publicKey
+  );
+
+  const fingerprint = createHash("sha256")
+    .update(Buffer.concat([
+      Buffer.from([0x04]),
+      Buffer.from(jwk.x, "base64url"),
+      Buffer.from(jwk.y, "base64url"),
+    ]))
+    .digest("hex");
+
+  db.prepare(`
+    INSERT INTO institution_public_keys
+      (key_id, institution_id, version,
+       public_key_jwk, fingerprint, status, retired_at)
+    VALUES (?, 'org2', 1, ?, ?, 'active', NULL)
+  `).run(
+    "synthetic-v2-http-key",
+    JSON.stringify(jwk),
+    fingerprint
+  );
+
+  const payload = {
+    version: 2,
+    algorithm: "AES-256-GCM + ECDH-P256 + HKDF-SHA256",
+    receiverKey: {
+      institutionId: "org2",
+      keyId: "synthetic-v2-http-key",
+      version: 1,
+      fingerprint,
+    },
+    ciphertext: Buffer.alloc(32, 1).toString("base64"),
+    iv: Buffer.alloc(12, 2).toString("base64"),
+    wrappedKey: Buffer.alloc(48, 3).toString("base64"),
+    wrapIv: Buffer.alloc(12, 4).toString("base64"),
+    salt: Buffer.alloc(16, 5).toString("base64"),
+    ephemeralPublicKey: jwk,
+  };
+
+  const {
+    calculateReferralDocumentHash,
+  } = await import(
+    "../src/services/versionedReferralIntegrity.js"
+  );
+
+  payload.documentHash = calculateReferralDocumentHash({
+    ...payload,
+    documentHash: "0".repeat(64),
+  });
+
+  return payload;
+}
+
+function assertV2HttpNoWrites() {
+  assert.equal(registry(), undefined);
+  assert.equal(objects.size, 0);
+  assert.equal(ledgerRecords.size, 0);
+}
+
+test("M15 POST v2: default legacy gate rejects before writes", async () => {
+  const payload = await makeV2HttpPayload();
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: valid registry-bound referral committed", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 201);
+  assert.equal(registry().document_hash, payload.documentHash);
+  assert.equal(registry().status, "committed");
+  assert.equal(objects.size, 1);
+  assert.equal(ledgerRecords.size, 1);
+});
+
+test("M15 POST v2: legacy downgrade rejected", async () => {
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  const result = await post();
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: tampered ciphertext rejected before writes", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  payload.ciphertext = Buffer.alloc(32, 9).toString("base64");
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: forged key ID rejected before writes", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  payload.receiverKey.keyId = "forged-key-id";
+
+  const {
+    calculateReferralDocumentHash,
+  } = await import(
+    "../src/services/versionedReferralIntegrity.js"
+  );
+
+  payload.documentHash = calculateReferralDocumentHash(payload);
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: retired key rejected before writes", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  db.prepare(`
+    UPDATE institution_public_keys
+    SET status = 'retired',
+        retired_at = '2026-11-17 12:00:00'
+  `).run();
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: off-curve point rejected before writes", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  payload.ephemeralPublicKey = {
+    kty: "EC",
+    crv: "P-256",
+    x: "A".repeat(43),
+    y: "A".repeat(43),
+  };
+
+  const {
+    calculateReferralDocumentHash,
+  } = await import(
+    "../src/services/versionedReferralIntegrity.js"
+  );
+
+  payload.documentHash = calculateReferralDocumentHash(payload);
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: registry fingerprint mismatch rejected", async () => {
+  const payload = await makeV2HttpPayload();
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  db.prepare(`
+    UPDATE institution_public_keys SET fingerprint = ?
+  `).run("b".repeat(64));
+
+  payload.receiverKey.fingerprint = "b".repeat(64);
+
+  const {
+    calculateReferralDocumentHash,
+  } = await import(
+    "../src/services/versionedReferralIntegrity.js"
+  );
+
+  payload.documentHash = calculateReferralDocumentHash(payload);
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 400);
+  assertV2HttpNoWrites();
+});
+
+test("M15 POST v2: invalid gate fails before writes", async () => {
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "invalid-mode";
+
+  const result = await post();
+
+  assert.equal(result.code, 503);
+  assertV2HttpNoWrites();
+});
+
+
+// === M15 VERIFIED GET V2 TESTS ===
+
+async function storeSyntheticV2ForGet() {
+  const payload = await makeV2HttpPayload();
+
+  process.env.NEXUSMED_REFERRAL_WRITE_MODE = "v2_only";
+
+  const result = await post(requestBody({ payload }));
+
+  assert.equal(result.code, 201);
+  assert.equal(registry().status, "committed");
+
+  return payload;
+}
+
+function mutateStoredV2(mutator) {
+  const key = "referrals/REF-POST-TEST.json";
+
+  const document = JSON.parse(
+    objects.get(key).toString("utf8")
+  );
+
+  mutator(document.payload);
+
+  objects.set(
+    key,
+    Buffer.from(JSON.stringify(document))
+  );
+}
+
+test("M15 GET v2: valid envelope verified", async () => {
+  const payload = await storeSyntheticV2ForGet();
+
+  useReceiver();
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 200);
+  assert.equal(result.body.status, "integrity_verified");
+  assert.equal(result.body.verified, true);
+  assert.equal(result.body.calculatedHash, payload.documentHash);
+  assert.equal(result.body.ledgerHash, payload.documentHash);
+  assert.equal(result.body.payload.version, 2);
+});
+
+test("M15 GET v2: retired key preserves historical verification", async () => {
+  const payload = await storeSyntheticV2ForGet();
+
+  db.prepare(`
+    UPDATE institution_public_keys
+    SET status = 'retired',
+        retired_at = '2026-11-17 12:00:00'
+  `).run();
+
+  useReceiver();
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 200);
+  assert.equal(result.body.verified, true);
+  assert.equal(result.body.calculatedHash, payload.documentHash);
+});
+
+test("M15 GET v2: wrapping metadata tampering rejected", async () => {
+  await storeSyntheticV2ForGet();
+
+  mutateStoredV2(payload => {
+    payload.wrapIv =
+      Buffer.alloc(12, 9).toString("base64");
+  });
+
+  useReceiver();
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 409);
+  assert.equal(result.body.status, "integrity_failed");
+  assert.equal(result.body.verified, false);
+});
+
+test("M15 GET v2: receiver identity tampering rejected", async () => {
+  await storeSyntheticV2ForGet();
+
+  mutateStoredV2(payload => {
+    payload.receiverKey.keyId = "forged-receiver-key";
+  });
+
+  useReceiver();
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 409);
+  assert.equal(result.body.status, "integrity_failed");
+  assert.equal(result.body.verified, false);
+});
+
+test("M15 GET v2: recomputed forged hash still rejected", async () => {
+  await storeSyntheticV2ForGet();
+
+  const {
+    calculateReferralDocumentHash,
+  } = await import(
+    "../src/services/versionedReferralIntegrity.js"
+  );
+
+  mutateStoredV2(payload => {
+    payload.receiverKey.keyId = "forged-receiver-key";
+    payload.documentHash =
+      calculateReferralDocumentHash(payload);
+  });
+
+  useReceiver();
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 409);
+  assert.equal(result.body.status, "integrity_failed");
+  assert.equal(result.body.verified, false);
+});
+
+test("M15 GET v2: wrong department blocked before storage", async () => {
+  await storeSyntheticV2ForGet();
+
+  useReceiver("doctor-saraf");
+
+  const beforeMinio = minioReads;
+  const beforeFabric = fabricReads;
+
+  const result = await getVerified();
+
+  assert.equal(result.code, 403);
+  assert.equal(minioReads, beforeMinio);
+  assert.equal(fabricReads, beforeFabric);
+});
+
+
+test("M15 journal Phase 1: missing schema blocks candidate submission", async () => {
+  process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "prepare_only";
+
+  const result = await post();
+
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_ledger");
+  assert.equal(registry().status, "pending_ledger");
+  assert.equal(objects.size, 1);
+  assert.equal(ledgerRecords.size, 0);
+});
+
+test("M15 journal Phase 1: invalid mode fails before writes", async () => {
+  process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "unsafe_fallback";
+
+  const result = await post();
+
+  assert.equal(result.code, 503);
+  assert.equal(registry(), undefined);
+  assert.equal(objects.size, 0);
+  assert.equal(ledgerRecords.size, 0);
+  assert.equal(journalAdapterCalls, 0);
+});
+
+test("M15 journal Phase 1: empty mode fails before writes", async () => {
+  process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "";
+
+  const result = await post();
+
+  assert.equal(result.code, 503);
+  assert.equal(registry(), undefined);
+  assert.equal(objects.size, 0);
+  assert.equal(ledgerRecords.size, 0);
+  assert.equal(journalAdapterCalls, 0);
+});
+
+
+test("M15 journal Phase 2A: HTTP invokes mocked adapter", async () => {
+  const { migrateFabricSubmissionJournalV3 } =
+    await import(
+      "../src/services/fabricSubmissionJournalMigrationV3.js"
+    );
+
+  migrateFabricSubmissionJournalV3(db);
+
+  process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "prepare_only";
+
+  const result = await post();
+
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_ledger");
+  assert.equal(journalAdapterCalls, 1);
+  assert.equal(ledgerRecords.size, 0);
+  assert.equal(registry().status, "pending_ledger");
+});
+
+test("M15 journal Phase 2A: adapter failure remains pending", async () => {
+  process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "prepare_only";
+  journalAdapterFault = true;
+
+  const result = await post();
+
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_ledger");
+  assert.equal(journalAdapterCalls, 1);
+  assert.equal(ledgerRecords.size, 0);
+  assert.equal(registry().status, "pending_ledger");
+
+  assert.equal(
+    JSON.stringify(result.body).includes(
+      "SYNTHETIC_SECRET_PATIENT_055"
+    ),
+    false
+  );
+});
+
+
+function cleanupJournal56B() {
+  // Isolated test database only.
+  // An immutable prepared journal must never be
+  // deleted this way from a real environment.
+  db.exec(`
+    DROP TRIGGER IF EXISTS
+      trg_fabric_journal_v3_no_update;
+
+    DROP TRIGGER IF EXISTS
+      trg_fabric_journal_v3_no_delete;
+
+    DROP TABLE IF EXISTS
+      fabric_submission_journal_v3;
+  `);
+}
+
+test("M15 journal Phase 2B: HTTP prepares durable attempt before fake submit", async () => {
+  const { migrateFabricSubmissionJournalV3 } =
+    await import(
+      "../src/services/fabricSubmissionJournalMigrationV3.js"
+    );
+
+  migrateFabricSubmissionJournalV3(db);
+
+  try {
+    useRealJournalAdapter56B = true;
+    process.env.NEXUSMED_FABRIC_JOURNAL_MODE =
+      "prepare_only";
+
+    const result = await post();
+
+    assert.equal(result.code, 202);
+    assert.equal(result.body.status, "pending_ledger");
+
+    assert.equal(journalAdapterCalls, 1);
+    assert.equal(gatewayCalls56B.factory, 1);
+    assert.equal(gatewayCalls56B.created, 1);
+    assert.equal(gatewayCalls56B.submitted, 1);
+    assert.equal(gatewayCalls56B.disconnected, 1);
+
+    const saved = db.prepare(`
+      SELECT transaction_id, status
+      FROM fabric_submission_journal_v3
+      WHERE referral_id = ?
+    `).get("REF-POST-TEST");
+
+    assert.equal(saved.transaction_id, TXID_56B);
+    assert.equal(saved.status, "prepared");
+    assert.equal(registry().status, "pending_ledger");
+
+    // The M14 mock ledger is never called.
+    assert.equal(ledgerRecords.size, 0);
+
+    assert.equal(
+      JSON.stringify(result.body).includes(TXID_56B),
+      false
+    );
+  } finally {
+    cleanupJournal56B();
+  }
+});
+
+test("M15 journal Phase 2B: failed submit retains prepared journal", async () => {
+  const { migrateFabricSubmissionJournalV3 } =
+    await import(
+      "../src/services/fabricSubmissionJournalMigrationV3.js"
+    );
+
+  migrateFabricSubmissionJournalV3(db);
+
+  try {
+    useRealJournalAdapter56B = true;
+    fakeJournalSubmitFailure56B = true;
+
+    process.env.NEXUSMED_FABRIC_JOURNAL_MODE =
+      "prepare_only";
+
+    const result = await post();
+
+    assert.equal(result.code, 202);
+    assert.equal(result.body.status, "pending_ledger");
+
+    assert.equal(gatewayCalls56B.submitted, 1);
+    assert.equal(gatewayCalls56B.disconnected, 1);
+
+    const saved = db.prepare(`
+      SELECT transaction_id, status
+      FROM fabric_submission_journal_v3
+      WHERE referral_id = ?
+    `).get("REF-POST-TEST");
+
+    assert.equal(saved.transaction_id, TXID_56B);
+    assert.equal(saved.status, "prepared");
+    assert.equal(registry().status, "pending_ledger");
+
+    assert.equal(
+      JSON.stringify(result.body).includes(
+        "SYNTHETIC_PRIVATE_PATIENT_056B"
+      ),
+      false
+    );
+
+    assert.equal(ledgerRecords.size, 0);
+  } finally {
+    cleanupJournal56B();
+  }
+});
+
 // M16 acceptance: isolated frontend crypto + actual HTTP route.
 // Uses in-memory SQLite, mocked MinIO/Fabric and synthetic identity.
 // No real production dependencies or credentials.

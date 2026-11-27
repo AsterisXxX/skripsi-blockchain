@@ -27,7 +27,10 @@ export async function resolveSessionKeys(
       role: "org1",
       institutionId: registered.institutionId,
       keyId: registered.keyId,
+      version: registered.version,
+      fingerprint: registered.fingerprint,
       publicKey: registered.publicKey,
+      publicKeyJwk: registered.publicKeyJwk,
       privateKey: null,
     };
   }
@@ -61,6 +64,8 @@ export async function resolveSessionKeys(
       role: "org2",
       institutionId: identity.institutionId,
       keyId: registered.keyId,
+      version: registered.version,
+      fingerprint: registered.fingerprint,
       publicKey: registered.publicKey,
       privateKey: stored.keys.privateKey,
     };

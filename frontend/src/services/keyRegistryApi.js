@@ -100,5 +100,11 @@ export async function getActiveReceiverKey(institutionId) {
     version: data.version,
     fingerprint: data.fingerprint,
     publicKey,
+    publicKeyJwk: {
+      kty: "EC",
+      crv: "P-256",
+      x: jwk.x,
+      y: jwk.y,
+    },
   };
 }

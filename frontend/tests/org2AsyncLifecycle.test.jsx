@@ -64,7 +64,7 @@ function startSearch() {
 const verified = {
   status: "verified",
   referralId: "REF-M07-D7-001",
-  payload: { synthetic: true },
+  payload: { synthetic: true, version: 1 },
   ledgerHash: "synthetic-hash",
 };
 

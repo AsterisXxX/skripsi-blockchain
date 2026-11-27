@@ -159,7 +159,7 @@ describe("M07-D7.5 Actual App logout integration", () => {
       finishVerification({
         status: "verified",
         referralId: "REF-M07-D7-LOGIN-001",
-        payload: { synthetic: true },
+        payload: { synthetic: true, version: 1 },
         ledgerHash: "synthetic-hash",
       });
 
@@ -196,7 +196,7 @@ describe("M07-D7.5 Actual App logout integration", () => {
     mocks.getVerifiedReferral.mockResolvedValue({
       status: "verified",
       referralId: "REF-M07-D7-DECRYPT-001",
-      payload: { synthetic: true },
+      payload: { synthetic: true, version: 1 },
       ledgerHash: "synthetic-hash",
     });
 
