@@ -11,6 +11,10 @@ import {
 } from "../src/services/fabricSubmissionJournalMigrationV3.js";
 
 import {
+  migrateTxIdOwnershipCandidateV3,
+} from "../src/services/fabricSubmissionOwnershipTxIdCandidateV3.js";
+
+import {
   findFabricSubmissionV3,
 } from "../src/services/fabricSubmissionJournalV3.js";
 
@@ -200,6 +204,7 @@ test("two independent processes cannot prepare separate TxIDs", async t => {
     `).run(REF, HASH);
 
     migrateFabricSubmissionJournalV3(db);
+  migrateTxIdOwnershipCandidateV3(db);
   } finally {
     db.close();
   }

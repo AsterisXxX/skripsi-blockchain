@@ -1,9 +1,36 @@
+// M17 staging unified submission route
 import { Router } from "express";
 import db from "../config/database.js";
 import {
-  createReferralIntent,
-  markLedgerCommitted,
-} from "../services/referralRegistryService.js";
+  decideFabricJournalPathV3,
+} from "../services/fabricJournalDowngradeGuardV3.js";
+import {
+  executeFabricJournalGatewayV3,
+} from "../services/fabricJournalGatewayAdapterV3.js";
+import {
+  createJournalGatewayV3,
+} from "../services/fabricJournalGatewayFactoryV3.js";
+import {
+  createAdmittedRegistryIntentCandidateV3,
+} from "../services/fabricRegistryAdmissionIntegrationCandidateV3.js";
+
+import {
+  executeHttpSubmissionBoundaryCandidateV3,
+} from "../services/fabricHttpSubmissionBoundaryCandidateV3.js";
+
+import {
+  assertFabricSchemaIntegrityCandidateV3,
+} from "../services/fabricSchemaIntegrityGuardCandidateV3.js";
+
+import {
+  createOfflineFabricContractCandidateV3,
+} from "../services/fabricOfflineContractProviderCandidateV3.js";
+import {
+  persistSubmissionContextM17,
+} from "../services/fabricSubmissionContextM17.js";
+import {
+  checkSingleReferralE2EGateM17,
+} from "../services/m17SingleReferralE2EGate.js";
 import {
   storeReferralCiphertext,
 } from "../services/referralStorageService.js";
@@ -11,11 +38,16 @@ import {
   createReferralAccessGuard,
 } from "../middleware/referralAccess.js";
 
-import { createHash } from "node:crypto";
+import {
+  validateNewReferralPreflight,
+} from "../services/referralWritePreflight.js";
+import {
+  calculateReferralDocumentHash,
+  verifyReferralDocumentHash,
+} from "../services/versionedReferralIntegrity.js";
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
-  createReferralOnFabric,
   getReferralFromFabric,
 } from "../services/fabricService.js";
 
@@ -80,6 +112,164 @@ router.get(
 
 router.post("/referrals", requireRole("org1"), async (req, res) => {
   try {
+    // M15_EARLY_SCHEMA_PREFLIGHT_V3
+    // OFFLINE CANDIDATE ONLY.
+    //
+    // Verify required schema BEFORE any registry
+    // insertion or external storage operation.
+    //
+    // This is a readiness check, not a complete
+    // migration-integrity or constraint audit.
+    try {
+      assertFabricSchemaIntegrityCandidateV3(db);
+
+      const requiredSchema = [
+        {
+          table: "referral_registry",
+          columns: [
+            "referral_id",
+            "document_hash",
+            "status",
+          ],
+        },
+        {
+          table:
+            "fabric_submission_admission_candidate_v3",
+          columns: [
+            "referral_id",
+            "document_hash",
+          ],
+        },
+        {
+          table:
+            "fabric_submission_ownership_txid_candidate_v3",
+          columns: [
+            "referral_id",
+            "transaction_id",
+          ],
+        },
+        {
+          table: "fabric_submission_journal_v3",
+          columns: [
+            "referral_id",
+            "transaction_id",
+          ],
+        },
+      ];
+
+      for (const requirement of requiredSchema) {
+        const table = db.prepare(`
+          SELECT name
+          FROM sqlite_master
+          WHERE type = 'table' AND name = ?
+        `).get(requirement.table);
+
+        if (!table) {
+          throw new Error("M15_REQUIRED_TABLE_MISSING");
+        }
+
+        // These identifiers are static, not
+        // derived from request data.
+        const columns = db.prepare(
+          `PRAGMA table_info("${requirement.table}")`
+        ).all();
+
+        const found = new Set(
+          columns.map(column => column.name)
+        );
+
+        if (
+          requirement.columns.some(
+            column => !found.has(column)
+          )
+        ) {
+          throw new Error("M15_REQUIRED_COLUMN_MISSING");
+        }
+      }
+    } catch {
+      console.error(
+        "M15_SCHEMA_NOT_READY phase=preflight"
+      );
+
+      return res.status(503).json({
+        status: "unavailable",
+        reason: "M15_SCHEMA_NOT_READY",
+        message:
+          "Layanan rujukan belum siap. " +
+          "Hubungi administrator sebelum mencoba kembali.",
+      });
+    }
+
+    // M17: deny unauthorized real submission before
+    // registry admission or external storage effects.
+    const realFabricSubmissionEnabled =
+      process.env.NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED === "true";
+
+    if (realFabricSubmissionEnabled) {
+      const e2eGate = checkSingleReferralE2EGateM17(
+        req.body,
+        process.env
+      );
+
+      if (!e2eGate.allowed) {
+        return res.status(503).json({
+          status: "unavailable",
+          reason: e2eGate.reason,
+        });
+      }
+    }
+
+    if (realFabricSubmissionEnabled) {
+      const expectedDatabase =
+        "/home/nexus/nexusmed-m17/data/backend-home/" +
+        ".local/share/nexusmed/test/auth-test.db";
+
+      if (
+        process.env.NODE_ENV !== "staging" ||
+        process.env.WSL_DISTRO_NAME !== "NEXUSMED-M17" ||
+        process.env.HOME !==
+          "/home/nexus/nexusmed-m17/data/backend-home" ||
+        process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED !== "true" ||
+        process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED !== "true" ||
+        process.env.NEXUSMED_FABRIC_JOURNAL_MODE !== "disabled" ||
+        db.name !== expectedDatabase
+      ) {
+        return res.status(503).json({
+          status: "unavailable",
+          reason: "M17_REAL_SUBMISSION_RUNTIME_REJECTED",
+        });
+      }
+    }
+
+    if (realFabricSubmissionEnabled) {
+      const contextTable = db.prepare(`
+        SELECT name FROM sqlite_master
+        WHERE type = 'table'
+          AND name = 'fabric_submission_context_m17'
+      `).get();
+
+      if (!contextTable) {
+        return res.status(503).json({
+          status: "unavailable",
+          reason: "M17_SUBMISSION_CONTEXT_SCHEMA_NOT_READY",
+        });
+      }
+    }
+
+    // M15: reject invalid journal configuration before
+    // creating a registry intent or writing to MinIO.
+    const journalMode =
+      process.env.NEXUSMED_FABRIC_JOURNAL_MODE ?? "disabled";
+
+    if (
+      journalMode !== "disabled" &&
+      journalMode !== "prepare_only"
+    ) {
+      console.error("FABRIC_JOURNAL_INVALID_CONFIGURATION");
+      return res.status(503).json({
+        error: "Konfigurasi journal Fabric tidak valid.",
+      });
+    }
     const {
       referralId,
       patientId,
@@ -125,40 +315,56 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       });
     }
 
-    if (
-      !payload ||
-      payload.version !== 1 ||
-      payload.algorithm !== "AES-256-GCM + ECDH-P256 + HKDF-SHA256" ||
-      !payload.ciphertext ||
-      !payload.iv ||
-      !payload.wrappedKey ||
-      !payload.wrapIv ||
-      !payload.salt ||
-      !payload.ephemeralPublicKey
-    ) {
-      return res.status(400).json({
-        error: "Encrypted payload tidak lengkap.",
-      });
+    // Preserve the existing structural requirements for v1.
+    // The version policy below controls whether v1 or v2
+    // submissions are allowed.
+    if (payload?.version === 1) {
+      if (
+        payload.algorithm !==
+          "AES-256-GCM + ECDH-P256 + HKDF-SHA256" ||
+        !payload.ciphertext ||
+        !payload.iv ||
+        !payload.wrappedKey ||
+        !payload.wrapIv ||
+        !payload.salt ||
+        !payload.ephemeralPublicKey
+      ) {
+        return res.status(400).json({
+          error: "Encrypted payload tidak lengkap.",
+        });
+      }
+
+      try {
+        decodeBase64(payload.ciphertext);
+      } catch (error) {
+        return res.status(400).json({
+          error: error.message,
+        });
+      }
     }
 
-    let ciphertext;
+    let hash;
 
     try {
-      ciphertext = decodeBase64(payload.ciphertext);
-    } catch (error) {
-      return res.status(400).json({
-        error: error.message,
+      const preflight = validateNewReferralPreflight({
+        db,
+        payload,
+        receiverInstitutionId,
+        env: process.env,
       });
-    }
 
-    const hash = createHash("sha256").update(ciphertext).digest("hex");
+      hash = preflight.documentHash;
+    } catch (error) {
+      if (error.message === "INVALID_REFERRAL_WRITE_MODE") {
+        console.error("Referral write policy configuration invalid.");
 
-    if (
-      typeof payload.documentHash !== "string" ||
-      hash !== payload.documentHash
-    ) {
+        return res.status(503).json({
+          error: "Kebijakan penerimaan rujukan tidak tersedia.",
+        });
+      }
+
       return res.status(400).json({
-        error: "Hash ciphertext tidak sesuai.",
+        error: "Encrypted payload gagal divalidasi.",
       });
     }
 
@@ -177,7 +383,7 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
     }
 
     try {
-      createReferralIntent(db, {
+      createAdmittedRegistryIntentCandidateV3(db, {
         referralId,
         senderInstitutionId,
         receiverInstitutionId,
@@ -237,54 +443,100 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       });
     }
 
-    let ledger;
+    // The real staging path must persist independent
+    // verification metadata before creating a Fabric TxID.
+    if (realFabricSubmissionEnabled) {
+      try {
+        persistSubmissionContextM17(db, {
+          referralId,
+          documentHash: hash,
+          patientId,
+          timestamp: document.storedAt,
+        });
+      } catch {
+        return res.status(202).json({
+          status: "pending_review",
+          referralId,
+          objectKey: key,
+          documentHash: hash,
+          allowFabricRetry: false,
+          allowRegistryCommit: false,
+          reason: "M17_CONTEXT_UNCONFIRMED",
+        });
+      }
+    }
+
+    let contract;
+    let gateway;
 
     try {
-      ledger = await createReferralOnFabric({
-        referralId,
-        patientId,
-        receiverId: "Org2MSP",
-        documentHash: hash,
-        timestamp: document.storedAt,
-      });
-
-      const committedRecord = await getReferralFromFabric(referralId);
-
-      if (
-        committedRecord.referralId !== referralId ||
-        committedRecord.recordHash !== hash
-      ) {
-        throw new Error(
-          "FABRIC_RECORD_MISMATCH: review reconciliation before retry"
+      if (realFabricSubmissionEnabled) {
+        gateway = await createJournalGatewayV3();
+        const network = await gateway.getNetwork(
+          "referralchannel"
         );
+        contract = network.getContract("rujukan");
+      } else {
+        contract = createOfflineFabricContractCandidateV3({
+          referralId,
+        });
       }
 
-      markLedgerCommitted(
-        db,
-        referralId,
-        ledger.transactionId,
-      );
-    } catch (fabricError) {
-      console.error("Commit Fabric belum terkonfirmasi:", fabricError);
+      if (
+        !contract ||
+        typeof contract.createTransaction !== "function"
+      ) {
+        throw new Error("M17_CONTRACT_UNAVAILABLE");
+      }
+    } catch {
+      if (gateway) {
+        try {
+          await gateway.disconnect();
+        } catch {}
+      }
 
       return res.status(202).json({
-        status: "pending_ledger",
+        status: "pending_review",
         referralId,
         objectKey: key,
         documentHash: hash,
+        allowFabricRetry: false,
+        allowRegistryCommit: false,
         message:
-          "Ciphertext tersimpan di MinIO, tetapi commit Fabric belum " +
-          "terkonfirmasi. Jangan mengirim ulang sebelum rekonsiliasi.",
+          "Layanan Fabric belum terkonfirmasi. " +
+          "Diperlukan rekonsiliasi.",
       });
     }
 
-    return res.status(201).json({
-      status: "stored_hybrid",
-      referralId,
+    let submission;
+
+    try {
+      submission =
+        await executeHttpSubmissionBoundaryCandidateV3({
+          db,
+          contract,
+          referralId,
+          patientId,
+          receiverId: "Org2MSP",
+          documentHash: hash,
+          timestamp: document.storedAt,
+          storageConfirmed: storageResult.ok === true,
+        });
+    } finally {
+      if (gateway) {
+        try {
+          await gateway.disconnect();
+        } catch {
+          // Cleanup never authorizes retry or commit.
+        }
+      }
+    }
+
+    // No automatic registry commit.
+    return res.status(submission.code).json({
+      ...submission.body,
       objectKey: key,
       documentHash: hash,
-      transactionId: ledger.transactionId,
-      message: "Ciphertext tersimpan di MinIO dan hash tercatat di Fabric.",
     });
   } catch (error) {
     console.error("Upload MinIO:", error.message);
@@ -329,11 +581,20 @@ router.get(
       });
     }
 
-    const ciphertext = decodeBase64(document.payload.ciphertext);
+    // Read-only verification supports both historical v1
+    // and canonical-envelope v2 integrity contracts.
+    let calculatedHash;
 
-    const calculatedHash = createHash("sha256")
-      .update(ciphertext)
-      .digest("hex");
+    try {
+      calculatedHash = calculateReferralDocumentHash(
+        document.payload
+      );
+    } catch {
+      return res.status(422).json({
+        status: "invalid_document",
+        error: "Format encrypted envelope tidak valid.",
+      });
+    }
 
     let ledger;
 
@@ -351,8 +612,20 @@ router.get(
     const ledgerHash = ledger.recordHash;
     const payloadHash = document.payload.documentHash;
 
+    let envelopeVerified = false;
+
+    try {
+      envelopeVerified = verifyReferralDocumentHash(
+        document.payload,
+        req.referralMetadata.document_hash
+      ).verified;
+    } catch {
+      // Fail closed without changing the HTTP response contract.
+    }
+
     const isValid =
       ledger.referralId === id &&
+      envelopeVerified &&
       calculatedHash === ledgerHash &&
       calculatedHash === payloadHash &&
       calculatedHash === req.referralMetadata.document_hash;

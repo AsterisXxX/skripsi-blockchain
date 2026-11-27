@@ -11,6 +11,10 @@ import {
   claimAdmittedSubmissionCandidateV3,
 } from "./fabricAdmissionCandidateV3.js";
 
+import {
+  evaluateFabricJournalPolicyV3,
+} from "./fabricJournalIntegrationPolicyV3.js";
+
 const OWNERS = new Set(["legacy", "journal"]);
 
 export async function coordinateFabricSubmissionCandidateV3({
@@ -38,6 +42,48 @@ export async function coordinateFabricSubmissionCandidateV3({
     throw new Error("COORDINATOR_PRECONDITION_FAILED");
   }
 
+  // M17: verify independently persisted submission
+  // metadata before creating a Fabric transaction.
+  const requireContext =
+    process.env.NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED === "true" ||
+    process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED === "true";
+
+  if (requireContext) {
+    let context;
+
+    try {
+      context = db.prepare(`
+        SELECT
+          c.document_hash,
+          c.patient_id,
+          c.submitted_timestamp,
+          r.status,
+          r.document_hash AS registry_hash,
+          a.document_hash AS admission_hash
+        FROM fabric_submission_context_m17 c
+        JOIN referral_registry r
+          ON r.referral_id = c.referral_id
+        JOIN fabric_submission_admission_candidate_v3 a
+          ON a.referral_id = c.referral_id
+        WHERE c.referral_id = ?
+      `).get(referralId);
+    } catch {
+      throw new Error("M17_CONTEXT_UNAVAILABLE");
+    }
+
+    if (
+      !context ||
+      context.status !== "pending_ledger" ||
+      context.document_hash !== documentHash ||
+      context.registry_hash !== documentHash ||
+      context.admission_hash !== documentHash ||
+      context.patient_id !== patientId ||
+      context.submitted_timestamp !== timestamp
+    ) {
+      throw new Error("M17_CONTEXT_MISMATCH");
+    }
+  }
+
   const transaction = contract.createTransaction(
     "CreateReferral"
   );
@@ -57,6 +103,24 @@ export async function coordinateFabricSubmissionCandidateV3({
   );
 
   const transactionId = transaction.getTransactionId();
+
+  if (owner === "journal") {
+    const registry = db.prepare(`
+      SELECT referral_id, document_hash, status
+      FROM referral_registry
+      WHERE referral_id = ?
+    `).get(referralId);
+
+    evaluateFabricJournalPolicyV3({
+      mode: "prepare_only",
+      referralId,
+      transactionId,
+      documentHash,
+      timestamp,
+      registry,
+      storageConfirmed,
+    });
+  }
 
   // Mandatory durable preparation before submission.
   // Claim failure must propagate without submitting.

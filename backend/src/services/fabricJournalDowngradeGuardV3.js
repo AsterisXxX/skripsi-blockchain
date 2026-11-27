@@ -69,6 +69,32 @@ export function decideFabricJournalPathV3({
     throw new Error("JOURNAL_DOWNGRADE_SCHEMA_INVALID");
   }
 
+  // M17 unified cross-owner safety:
+  // a legacy ownership claim is evidence of an attempt
+  // even when no journal row exists.
+  const ownershipSchema = db.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table'
+      AND name = 'fabric_submission_ownership_txid_candidate_v3'
+  `).get();
+
+  if (!ownershipSchema) {
+    throw new Error("FABRIC_OWNERSHIP_SCHEMA_REQUIRED");
+  }
+
+  const ownership = db.prepare(`
+    SELECT transaction_id
+    FROM fabric_submission_ownership_txid_candidate_v3
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  if (ownership) {
+    return decision(
+      "blocked",
+      "EXISTING_FABRIC_OWNERSHIP_REQUIRES_RECONCILIATION"
+    );
+  }
+
   // Always check for a previous attempt.
   // Feature gate state cannot override this evidence.
   const existing = findFabricSubmissionV3(
