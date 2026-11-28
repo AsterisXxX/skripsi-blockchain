@@ -1,6 +1,7 @@
 // M17 staging unified submission route
 import { Router } from "express";
 import db from "../config/database.js";
+import { isLegacyM17LiveRuntime } from "../config/m17StagingRuntimeGuard.js";
 import {
   decideFabricJournalPathV3,
 } from "../services/fabricJournalDowngradeGuardV3.js";
@@ -219,26 +220,16 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       }
     }
 
-    if (realFabricSubmissionEnabled) {
-      const expectedDatabase =
-        "/home/nexus/nexusmed-m17/data/backend-home/" +
-        ".local/share/nexusmed/test/auth-test.db";
-
-      if (
-        process.env.NODE_ENV !== "staging" ||
-        process.env.WSL_DISTRO_NAME !== "NEXUSMED-M17" ||
-        process.env.HOME !==
-          "/home/nexus/nexusmed-m17/data/backend-home" ||
-        process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED !== "true" ||
-        process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED !== "true" ||
-        process.env.NEXUSMED_FABRIC_JOURNAL_MODE !== "disabled" ||
-        db.name !== expectedDatabase
-      ) {
-        return res.status(503).json({
-          status: "unavailable",
-          reason: "M17_REAL_SUBMISSION_RUNTIME_REJECTED",
-        });
-      }
+    if (
+      realFabricSubmissionEnabled &&
+      !isLegacyM17LiveRuntime(db, {
+        requireJournalDisabled: true,
+      })
+    ) {
+      return res.status(503).json({
+        status: "unavailable",
+        reason: "M17_REAL_SUBMISSION_RUNTIME_REJECTED",
+      });
     }
 
     if (realFabricSubmissionEnabled) {
