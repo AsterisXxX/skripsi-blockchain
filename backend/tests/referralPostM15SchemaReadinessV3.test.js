@@ -1,6 +1,7 @@
 import test, {
   before,
   beforeEach,
+  afterEach,
   after,
   mock,
 } from "node:test";
@@ -549,6 +550,7 @@ before(async () => {
 });
 
 beforeEach(() => {
+  db.exec("SAVEPOINT m17_legacy_test_case");
   skipAdmission85A = false;
   unknownOutcome85A = false;
   calls85A.created = 0;
@@ -601,6 +603,14 @@ after(async () => {
     });
   }
   db.close();
+});
+
+afterEach(() => {
+  try {
+    db.exec("ROLLBACK TO SAVEPOINT m17_legacy_test_case");
+  } finally {
+    db.exec("RELEASE SAVEPOINT m17_legacy_test_case");
+  }
 });
 
 const ciphertext = Buffer.from(
