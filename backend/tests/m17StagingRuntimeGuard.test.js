@@ -108,3 +108,102 @@ test("production and absent runtime are rejected", () => {
     false
   );
 });
+
+// STG08_UBUNTU_DATABASE_TESTS
+import {
+  UBUNTU_M17_DB,
+  isUbuntuM17DatabaseRuntime,
+  isM17DatabaseRuntime,
+} from "../src/config/m17StagingRuntimeGuard.js";
+
+const ubuntuEnv = {
+  NODE_ENV: "staging",
+  WSL_DISTRO_NAME: "Ubuntu-24.04",
+  HOME: "/home/nexusmed-staging",
+  NEXUSMED_M17_STAGING_DATABASE_ENABLED: "true",
+  NEXUSMED_M17_STAGING_GATEWAY_ENABLED: "false",
+  NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED: "false",
+};
+
+const stagingIdentity = {
+  username: "nexusmed-staging",
+  uid: 1001,
+};
+
+test("STG08 accepts isolated Ubuntu staging DB identity", () => {
+  assert.equal(
+    isUbuntuM17DatabaseRuntime(
+      ubuntuEnv,
+      stagingIdentity
+    ),
+    true
+  );
+
+  assert.equal(
+    UBUNTU_M17_DB,
+    "/home/nexusmed-staging/.local/share/" +
+      "nexusmed/test/auth-test.db"
+  );
+});
+
+test("STG08 rejects wrong Linux identity", () => {
+  for (const identity of [
+    { username: "asa", uid: 1000 },
+    { username: "root", uid: 0 },
+    { username: "nexusmed-staging", uid: 0 },
+  ]) {
+    assert.equal(
+      isUbuntuM17DatabaseRuntime(
+        ubuntuEnv,
+        identity
+      ),
+      false
+    );
+  }
+});
+
+test("STG08 rejects production home and distro", () => {
+  for (const env of [
+    { ...ubuntuEnv, NODE_ENV: "production" },
+    { ...ubuntuEnv, HOME: "/home/asa" },
+    { ...ubuntuEnv, WSL_DISTRO_NAME: "NEXUSMED-M17" },
+    {
+      ...ubuntuEnv,
+      NEXUSMED_M17_STAGING_DATABASE_ENABLED: "false",
+    },
+  ]) {
+    assert.equal(
+      isUbuntuM17DatabaseRuntime(
+        env,
+        stagingIdentity
+      ),
+      false
+    );
+  }
+});
+
+test("STG08 refuses real submission and gateway flags", () => {
+  for (const key of [
+    "NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED",
+    "NEXUSMED_M17_STAGING_GATEWAY_ENABLED",
+  ]) {
+    assert.equal(
+      isUbuntuM17DatabaseRuntime(
+        { ...ubuntuEnv, [key]: "true" },
+        stagingIdentity
+      ),
+      false
+    );
+  }
+});
+
+test("STG08 preserves the legacy M17 database runtime", () => {
+  assert.equal(isM17DatabaseRuntime(valid), true);
+  assert.equal(
+    isM17DatabaseRuntime({
+      ...valid,
+      NODE_ENV: "production",
+    }),
+    false
+  );
+});

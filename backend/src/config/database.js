@@ -1,6 +1,6 @@
 
 import Database from "better-sqlite3";
-import { isLegacyM17DatabaseRuntime } from "./m17StagingRuntimeGuard.js";
+import { isM17DatabaseRuntime } from "./m17StagingRuntimeGuard.js";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ const isStaging = process.env.NODE_ENV === "staging";
 
 if (
   isStaging &&
-  !isLegacyM17DatabaseRuntime(process.env)
+  !isM17DatabaseRuntime(process.env)
 ) {
   throw new Error("M17_STAGING_DATABASE_RUNTIME_REJECTED");
 }
