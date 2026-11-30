@@ -1,5 +1,55 @@
 # NexusMed — Hybrid Blockchain–Cloud Medical Referrals
 
+## Latest Development Checkpoint — 30 November 2026
+
+**Milestone:** M17 — B05 Focused Isolated Acceptance  
+**Status:** B05 CLOSED / PASS · M17 overall In Progress  
+**Verified regression:** 175/175 PASS across 25 test files  
+**Source branch:** `fix/m17-staging-runtime-boundary`
+
+### Development Progress
+
+NexusMed is a hybrid blockchain–cloud medical referral research prototype combining Hyperledger Fabric, MinIO, SQLite, Express, React, and HL7 FHIR.
+
+The latest acceptance checkpoint validates:
+
+- HTTP referral submission and sender-scoped status retrieval.
+- Durable admission and immutable Fabric transaction ownership.
+- Duplicate submission prevention and fail-closed uncertainty handling.
+- SQLite cross-process recovery and HTTP restart recovery.
+- Receiver authorization and referral integrity verification.
+- E2EE envelope security, AAD compatibility, P-256 validation, and receiver key binding.
+- Journal durability, finality evidence validation, and reconciliation guards.
+
+### Verified Regression Results
+
+| Test Group | Result |
+|---|---|
+| HTTP lifecycle, recovery, verified GET | 31/31 PASS |
+| E2EE / Envelope | 74/74 PASS |
+| Fabric Journal Safety | 32/32 PASS |
+| M17 Finality / Reconciliation | 38/38 PASS |
+| **Total** | **175/175 PASS** |
+
+Reproduce from the backend directory:
+
+```bash
+./scripts/m17-b05-regression.sh
+```
+
+**Evidence:** `backend/docs/acceptance/M17-B05-ACCEPTANCE-CLOSURE.md`
+
+### Current Limitations
+
+This checkpoint uses isolated synthetic fixtures and mocked external services. It does not certify production readiness or clinical deployment.
+
+Outstanding acceptance includes real MinIO persistence and recovery, authenticated Org2 E2EE operational verification, complete HTTP v2 envelope integration, controlled real Fabric finality and failure recovery, and historical HTTP regression compatibility.
+
+Prior historical compatibility probe: 18/41 PASS, 23/41 FAIL. These tests are not included in the focused 175-test manifest.
+
+**M17 overall remains In Progress.** No production cutover, real Fabric resubmission, or clinical use is authorized by this checkpoint.
+
+---
 
 ## M07 Development Checkpoint — 8 November 2026
 
