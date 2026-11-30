@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getReferralDepartments: vi.fn(),
   getReferralStatus: vi.fn(),
   encryptFHIR: vi.fn(),
+  encryptFHIRV2: vi.fn(),
   convertToFHIR: vi.fn(),
 }));
 
@@ -23,6 +24,10 @@ vi.mock("../src/services/cryptoService", () => ({
   encryptFHIR: mocks.encryptFHIR,
 }));
 
+vi.mock("../src/services/cryptoServiceV2.js", () => ({
+  encryptFHIRV2: mocks.encryptFHIRV2,
+}));
+
 vi.mock("../src/utils/fhirConverter", () => ({
   convertToFHIR: mocks.convertToFHIR,
 }));
@@ -32,13 +37,14 @@ const payload = {
   documentHash: "synthetic-document-hash",
 };
 
-async function setup(departmentId = 'poli_umum_org2') {
+async function setup(departmentId = 'poli_umum_org2', receiverRegistryKey = null) {
   const onSend = vi.fn();
 
   const view = render(
     <MemoryRouter>
       <Org1Dashboard
         receiverPublicKey={{}}
+        receiverRegistryKey={receiverRegistryKey}
         onSend={onSend}
         keyStatus={{ status: "ready" }}
       />
@@ -111,6 +117,10 @@ beforeEach(() => {
   }));
 
   mocks.encryptFHIR.mockResolvedValue(payload);
+  mocks.encryptFHIRV2.mockResolvedValue({
+    ...payload,
+    version: 2,
+  });
 });
 
 afterEach(() => {
@@ -307,4 +317,90 @@ describe("IC-02B FHIR pre-encryption boundary", () => {
       expect(onSend).not.toHaveBeenCalled();
     });
   }
+});
+
+describe("IC-02C registry-backed V2 sender boundary", () => {
+  const registryKey = {
+    mode: "registry",
+    role: "org1",
+    institutionId: "org2",
+    keyId: "org2_key_1",
+    version: 1,
+    fingerprint: "a".repeat(64),
+    publicKeyJwk: {
+      kty: "EC",
+      crv: "P-256",
+      x: "A".repeat(43),
+      y: "B".repeat(43),
+    },
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("routes registry-backed submission through V2 only", async () => {
+    vi.stubEnv("VITE_REFERRAL_ENVELOPE_VERSION", "2");
+
+    mocks.uploadReferral.mockResolvedValue({
+      status: "committed",
+      documentHash: payload.documentHash,
+    });
+
+    await setup("poli_umum_org2", registryKey);
+
+    await vi.waitFor(() => {
+      expect(mocks.uploadReferral).toHaveBeenCalledOnce();
+    });
+
+    expect(mocks.encryptFHIR).not.toHaveBeenCalled();
+
+    expect(mocks.encryptFHIRV2).toHaveBeenCalledOnce();
+
+    const [, suppliedJwk, suppliedIdentity] =
+      mocks.encryptFHIRV2.mock.calls[0];
+
+    expect(suppliedJwk).toEqual(registryKey.publicKeyJwk);
+    expect(suppliedIdentity).toEqual({
+      institutionId: "org2",
+      keyId: "org2_key_1",
+      version: 1,
+      fingerprint: "a".repeat(64),
+    });
+
+    expect(mocks.uploadReferral.mock.calls[0][1].version).toBe(2);
+  });
+
+  it("rejects missing registry before encryption and POST", async () => {
+    vi.stubEnv("VITE_REFERRAL_ENVELOPE_VERSION", "2");
+
+    await setup();
+
+    const alert = await screen.findByRole("alert");
+
+    expect(alert.textContent).toMatch(
+      /Envelope V2 membutuhkan kunci Org2 dari registry/
+    );
+
+    expect(mocks.encryptFHIR).not.toHaveBeenCalled();
+    expect(mocks.encryptFHIRV2).not.toHaveBeenCalled();
+    expect(mocks.uploadReferral).not.toHaveBeenCalled();
+  });
+
+  it("does not POST when V2 encryption rejects fingerprint", async () => {
+    vi.stubEnv("VITE_REFERRAL_ENVELOPE_VERSION", "2");
+
+    mocks.encryptFHIRV2.mockRejectedValueOnce(
+      new Error("Receiver public key fingerprint mismatch")
+    );
+
+    await setup("poli_umum_org2", registryKey);
+
+    const alert = await screen.findByRole("alert");
+
+    expect(alert.textContent).toMatch(/fingerprint mismatch/);
+    expect(mocks.encryptFHIRV2).toHaveBeenCalledOnce();
+    expect(mocks.encryptFHIR).not.toHaveBeenCalled();
+    expect(mocks.uploadReferral).not.toHaveBeenCalled();
+  });
 });

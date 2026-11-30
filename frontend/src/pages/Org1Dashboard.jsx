@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { convertToFHIR } from "../utils/fhirConverter";
 import { encryptFHIR } from "../services/cryptoService";
+import { encryptFHIRV2 } from "../services/cryptoServiceV2.js";
 import { validateFHIRReferralContextV3 } from "../services/validateFHIRReferralContextV3.js";
 import {
   getReferralDepartments,
@@ -32,6 +33,7 @@ const initial = {
 
 export default function Org1Dashboard({
   receiverPublicKey,
+  receiverRegistryKey = null,
   onSend,
   keyStatus,
 }) {
@@ -148,7 +150,42 @@ export default function Org1Dashboard({
         targetDepartmentId: selectedDepartment.id,
       });
 
-      const payload = await encryptFHIR(fhir, receiverPublicKey);
+      const requestedVersion =
+        import.meta.env.VITE_REFERRAL_ENVELOPE_VERSION ?? "1";
+
+      if (!["1", "2"].includes(requestedVersion)) {
+        throw new Error("Konfigurasi versi envelope tidak valid.");
+      }
+
+      let payload;
+
+      if (requestedVersion === "2") {
+        if (
+          receiverRegistryKey?.mode !== "registry" ||
+          receiverRegistryKey.role !== "org1" ||
+          receiverRegistryKey.institutionId !== "org2" ||
+          !receiverRegistryKey.publicKeyJwk
+        ) {
+          throw new Error(
+            "Envelope V2 membutuhkan kunci Org2 dari registry."
+          );
+        }
+
+        const receiverIdentity = {
+          institutionId: receiverRegistryKey.institutionId,
+          keyId: receiverRegistryKey.keyId,
+          version: receiverRegistryKey.version,
+          fingerprint: receiverRegistryKey.fingerprint,
+        };
+
+        payload = await encryptFHIRV2(
+          fhir,
+          receiverRegistryKey.publicKeyJwk,
+          receiverIdentity,
+        );
+      } else {
+        payload = await encryptFHIR(fhir, receiverPublicKey);
+      }
       // Upload only when synthetic referral testing is enabled.
       if (syntheticReferralEnabled) {
         let result;
