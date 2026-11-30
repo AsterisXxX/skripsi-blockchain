@@ -491,5 +491,132 @@ test('B05 verified GET security acceptance', async t => {
     assertNoReads(m, f);
   });
 
+
+  await t.test('V09 missing MinIO object rejected', async () => {
+    const id = 'B05_VERIFY_009';
+    seed(id);
+    setReceiver();
+
+    objects.delete(`referrals/${id}.json`);
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 404);
+    assert.equal(result.body.status, 'not_found');
+    assert.notEqual(result.body.verified, true);
+  });
+
+  await t.test('V10 invalid MinIO document rejected', async () => {
+    const id = 'B05_VERIFY_010';
+    seed(id);
+    setReceiver();
+
+    objects.set(
+      `referrals/${id}.json`,
+      Buffer.from(JSON.stringify({
+        referralId: 'DIFFERENT_REFERRAL',
+        payload: structuredClone(payload),
+      }))
+    );
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 422);
+    assert.equal(result.body.status, 'invalid_document');
+    assert.notEqual(result.body.verified, true);
+  });
+
+  await t.test('V11 Fabric lookup unavailable fails closed', async () => {
+    const id = 'B05_VERIFY_011';
+    seed(id);
+    setReceiver();
+
+    ledgerRecords.delete(id);
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 503);
+    assert.equal(result.body.status, 'ledger_unavailable');
+    assert.notEqual(result.body.verified, true);
+  });
+
+  await t.test('V12 wrong ledger referral ID rejected', async () => {
+    const id = 'B05_VERIFY_012';
+    seed(id);
+    setReceiver();
+
+    ledgerRecords.set(id, {
+      referralId: 'ANOTHER_REFERRAL',
+      recordHash: hash,
+    });
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 409);
+    assert.equal(result.body.status, 'integrity_failed');
+    assert.equal(result.body.verified, false);
+  });
+
+  await t.test('V13 mismatched envelope hash rejected', async () => {
+    const id = 'B05_VERIFY_013';
+    seed(id);
+    setReceiver();
+
+    const key = `referrals/${id}.json`;
+    const document = JSON.parse(objects.get(key).toString('utf8'));
+
+    document.payload.documentHash = 'e'.repeat(64);
+
+    objects.set(
+      key,
+      Buffer.from(JSON.stringify(document))
+    );
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 409);
+    assert.equal(result.body.status, 'integrity_failed');
+    assert.equal(result.body.verified, false);
+  });
+
+  await t.test('V14 mismatched SQLite registry hash rejected', async () => {
+    const id = 'B05_VERIFY_014';
+    seed(id);
+    setReceiver();
+
+    db.prepare(`
+      UPDATE referral_registry
+      SET document_hash = ?
+      WHERE referral_id = ?
+    `).run('d'.repeat(64), id);
+
+    const result = await verified(id);
+
+    assert.equal(result.code, 409);
+    assert.equal(result.body.status, 'integrity_failed');
+    assert.equal(result.body.verified, false);
+  });
+
+  await t.test('V15 sender role denied before storage access', async () => {
+    const id = 'B05_VERIFY_015';
+    seed(id);
+    setReceiver();
+
+    const previous = { ...identity };
+    const m = minioReads;
+    const f = fabricReads;
+
+    try {
+      identity.role = 'org1';
+
+      const result = await verified(id);
+
+      assert.equal(result.code, 403);
+      assertNoReads(m, f);
+    } finally {
+      identity = previous;
+    }
+  });
+
   assert.equal(fabricWrites, 0);
 });
