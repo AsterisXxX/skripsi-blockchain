@@ -87,19 +87,40 @@ func (s *SmartContract) CreateReferral(
 	return ctx.GetStub().PutState(id, referralJSON)
 }
 
-func (s *SmartContract) GetReferral(ctx contractapi.TransactionContextInterface, id string) (*ReferralRecord, error) {
+func (s *SmartContract) GetReferral(
+	ctx contractapi.TransactionContextInterface,
+	id string,
+) (*ReferralRecord, error) {
+
+	clientMSPID, err := ctx.GetClientIdentity().GetMSPID()
+	if err != nil {
+		return nil, fmt.Errorf("identitas pemanggil tidak valid")
+	}
+
+	if clientMSPID != "Org1MSP" && clientMSPID != "Org2MSP" {
+		return nil, fmt.Errorf("akses ditolak")
+	}
+
+	if id == "" {
+		return nil, fmt.Errorf("ID rujukan tidak valid")
+	}
+
 	referralJSON, err := ctx.GetStub().GetState(id)
 	if err != nil {
-		return nil, fmt.Errorf("gagal membaca dari world state: %v", err)
+		return nil, fmt.Errorf("gagal membaca world state")
 	}
 	if referralJSON == nil {
-		return nil, fmt.Errorf("rujukan dengan ID %s tidak ditemukan", id)
+		return nil, fmt.Errorf("rujukan tidak ditemukan")
 	}
 
 	var referral ReferralRecord
-	err = json.Unmarshal(referralJSON, &referral)
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(referralJSON, &referral); err != nil {
+		return nil, fmt.Errorf("metadata rujukan tidak valid")
+	}
+
+	if clientMSPID != referral.SenderHospitalID &&
+		clientMSPID != referral.ReceiverHospitalID {
+		return nil, fmt.Errorf("akses ditolak")
 	}
 
 	return &referral, nil
