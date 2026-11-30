@@ -85,9 +85,30 @@ beforeEach(() => {
     },
   ]);
 
-  mocks.convertToFHIR.mockReturnValue({
+  mocks.convertToFHIR.mockImplementation((form) => ({
     resourceType: "Bundle",
-  });
+    type: "collection",
+    entry: [
+      {
+        resource: {
+          resourceType: "Patient",
+          identifier: [{
+            system: "https://example.org/nexusmed/patient-id",
+            value: form.patientId.trim(),
+          }],
+        },
+      },
+      {
+        resource: {
+          resourceType: "ServiceRequest",
+          identifier: [{
+            system: "https://example.org/nexusmed/referral-id",
+            value: form.referralId.trim(),
+          }],
+        },
+      },
+    ],
+  }));
 
   mocks.encryptFHIR.mockResolvedValue(payload);
 });
@@ -256,4 +277,34 @@ describe("M14 department discovery failure safety", () => {
     expect(mocks.encryptFHIR).not.toHaveBeenCalled();
     expect(mocks.uploadReferral).not.toHaveBeenCalled();
   });
+});
+
+describe("IC-02B FHIR pre-encryption boundary", () => {
+  for (const [name, entryIndex] of [
+    ["patient identifier mismatch", 0],
+    ["referral identifier mismatch", 1],
+  ]) {
+    it(`${name} blocks encryption and HTTP submission`, async () => {
+      const original = mocks.convertToFHIR.getMockImplementation();
+
+      mocks.convertToFHIR.mockImplementationOnce((form) => {
+        const bundle = original(form);
+        bundle.entry[entryIndex].resource.identifier[0].value =
+          "TAMPERED_IDENTIFIER";
+        return bundle;
+      });
+
+      const { onSend } = await setup();
+
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(
+        "FHIR_REFERRAL_CONTEXT_MISMATCH"
+      );
+
+      expect(mocks.convertToFHIR).toHaveBeenCalledOnce();
+      expect(mocks.encryptFHIR).not.toHaveBeenCalled();
+      expect(mocks.uploadReferral).not.toHaveBeenCalled();
+      expect(onSend).not.toHaveBeenCalled();
+    });
+  }
 });

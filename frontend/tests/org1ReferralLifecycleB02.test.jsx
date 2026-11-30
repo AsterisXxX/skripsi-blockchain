@@ -72,6 +72,11 @@ async function submitReferral() {
   );
 
   fireEvent.change(
+    screen.getByPlaceholderText("PAT-001"),
+    { target: { value: "PAT-B02-TEST" } },
+  );
+
+  fireEvent.change(
     screen.getByLabelText(/Unit layanan \/ poli tujuan/),
     { target: { value: "poli_umum_org2" } },
   );
@@ -103,9 +108,30 @@ beforeEach(() => {
   ]);
 
   mocks.encryptFHIR.mockResolvedValue(payload);
-  mocks.convertToFHIR.mockReturnValue({
+  mocks.convertToFHIR.mockImplementation((form) => ({
     resourceType: "Bundle",
-  });
+    type: "collection",
+    entry: [
+      {
+        resource: {
+          resourceType: "Patient",
+          identifier: [{
+            system: "https://example.org/nexusmed/patient-id",
+            value: form.patientId.trim(),
+          }],
+        },
+      },
+      {
+        resource: {
+          resourceType: "ServiceRequest",
+          identifier: [{
+            system: "https://example.org/nexusmed/referral-id",
+            value: form.referralId.trim(),
+          }],
+        },
+      },
+    ],
+  }));
 });
 
 afterEach(() => {

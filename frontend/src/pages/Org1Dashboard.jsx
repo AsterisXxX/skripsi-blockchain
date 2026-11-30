@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { convertToFHIR } from "../utils/fhirConverter";
 import { encryptFHIR } from "../services/cryptoService";
+import { validateFHIRReferralContextV3 } from "../services/validateFHIRReferralContextV3.js";
 import {
   getReferralDepartments,
   uploadReferral,
@@ -135,8 +136,19 @@ export default function Org1Dashboard({
         throw new Error("Poli tujuan belum valid. Muat ulang halaman.");
       }
       const fhir = convertToFHIR(form);
-      const payload = await encryptFHIR(fhir, receiverPublicKey);
       const referralId = form.referralId.trim();
+
+      // Validate synthetic FHIR identifiers before encryption.
+      // This is consistency validation, not authorization or AAD binding.
+      validateFHIRReferralContextV3(fhir, {
+        referralId,
+        patientId: form.patientId.trim(),
+        senderInstitutionId: "org1",
+        receiverInstitutionId: "org2",
+        targetDepartmentId: selectedDepartment.id,
+      });
+
+      const payload = await encryptFHIR(fhir, receiverPublicKey);
       // Upload only when synthetic referral testing is enabled.
       if (syntheticReferralEnabled) {
         let result;
