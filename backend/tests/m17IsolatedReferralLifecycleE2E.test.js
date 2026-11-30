@@ -103,6 +103,7 @@ mock.module(new URL('config/minio.js', root), {
 // Synthetic contract only. No Fabric SDK, Gateway, or network.
 let offlineCreated = 0;
 let offlineSubmitted = 0;
+let offlineSubmitFailure = false;
 
 mock.module(
   new URL('services/fabricOfflineContractProviderCandidateV3.js', root),
@@ -132,6 +133,10 @@ mock.module(
                 offlineSubmitted++;
                 assert.equal(args[0], referralId);
                 assert.equal(args[2], 'Org2MSP');
+
+                if (offlineSubmitFailure) {
+                  throw new Error('SYNTHETIC_SUBMISSION_UNCERTAIN');
+                }
               },
             };
           },
@@ -337,4 +342,66 @@ test('B05 isolated real-route POST/GET lifecycle', async t => {
       storageFailure = false;
     }
   });
+  await t.test('E08: uncertain submit preserves ownership', async () => {
+    const id = 'B05_SYNTH_003';
+    const beforeCreated = offlineCreated;
+    const beforeSubmitted = offlineSubmitted;
+    const beforeWrites = storageWrites;
+
+    offlineSubmitFailure = true;
+
+    try {
+      const result = await post(id);
+
+      assert.equal(result.code, 202, JSON.stringify(result));
+      assert.equal(result.body.status, 'pending_review');
+      assert.equal(result.body.allowFabricRetry, false);
+      assert.equal(result.body.allowRegistryCommit, false);
+
+      assert.equal(registry(id)?.status, 'pending_ledger');
+      assert.equal(registry(id)?.fabric_transaction_id, null);
+
+      assert.equal(count(
+        'fabric_submission_admission_candidate_v3', id
+      ), 1);
+
+      assert.equal(count(
+        'fabric_submission_ownership_txid_candidate_v3', id
+      ), 1);
+
+      assert.equal(offlineCreated, beforeCreated + 1);
+      assert.equal(offlineSubmitted, beforeSubmitted + 1);
+      assert.equal(storageWrites, beforeWrites + 1);
+      assert.equal(fabricCalls, 0);
+
+      const status = await getStatus(id);
+      assert.equal(status.code, 200, JSON.stringify(status));
+      assert.equal(status.body.status, 'pending_ledger');
+      assert.equal(status.body.transactionId, undefined);
+
+      const duplicate = await post(id);
+      assert.equal(duplicate.code, 409, JSON.stringify(duplicate));
+
+      assert.equal(count(
+        'fabric_submission_ownership_txid_candidate_v3', id
+      ), 1);
+
+      assert.equal(offlineCreated, beforeCreated + 1);
+      assert.equal(offlineSubmitted, beforeSubmitted + 1);
+      assert.equal(storageWrites, beforeWrites + 1);
+
+      const trusted = await runTrustedReconciliationM17({
+        db, referralId: id
+      });
+
+      assert.equal(trusted.status, 'pending_evidence');
+      assert.equal(trusted.allowFabricRetry, false);
+      assert.equal(trusted.allowRegistryCommit, false);
+      assert.equal(registry(id)?.status, 'pending_ledger');
+
+    } finally {
+      offlineSubmitFailure = false;
+    }
+  });
+
 });
