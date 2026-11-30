@@ -8,6 +8,7 @@ import Org1Dashboard from "../src/pages/Org1Dashboard.jsx";
 const mocks = vi.hoisted(() => ({
   uploadReferral: vi.fn(),
   getReferralDepartments: vi.fn(),
+  getReferralStatus: vi.fn(),
   encryptFHIR: vi.fn(),
   convertToFHIR: vi.fn(),
 }));
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../src/services/api", () => ({
   uploadReferral: mocks.uploadReferral,
   getReferralDepartments: mocks.getReferralDepartments,
+  getReferralStatus: mocks.getReferralStatus,
 }));
 
 vi.mock("../src/services/cryptoService", () => ({

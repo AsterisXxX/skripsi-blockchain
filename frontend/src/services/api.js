@@ -139,3 +139,14 @@ export async function getVerifiedReferral(referralId) {
 
   return result;
 }
+
+
+/**
+ * B02 — Read-only sender referral status.
+ * Never retries POST or triggers reconciliation.
+ */
+export async function getReferralStatus(referralId) {
+  return request(
+    `/referrals/${encodeURIComponent(referralId)}/status`
+  );
+}
