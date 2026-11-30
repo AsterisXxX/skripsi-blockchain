@@ -2,9 +2,9 @@
 
 ## Latest Development Checkpoint — 30 November 2026
 
-**Milestone:** M17 — B05 Focused Isolated Acceptance  
-**Status:** B05 CLOSED / PASS · M17 overall In Progress  
-**Verified regression:** 175/175 PASS across 25 test files  
+**Milestone:** M17 — B05 Focused Isolated Acceptance
+**Status:** B05 CLOSED / PASS · M17 overall In Progress
+**Verified regression:** 175/175 PASS across 25 test files
 **Source branch:** `fix/m17-staging-runtime-boundary`
 
 ### Development Progress
