@@ -53,3 +53,66 @@ test("false-like values do not enable registration", () => {
     );
   }
 });
+
+test("PR01 staging registration requires both opt-ins", () => {
+  const base = {
+    NODE_ENV: "staging",
+    WSL_DISTRO_NAME: "Ubuntu-24.04",
+    HOME: "/home/nexusmed-staging",
+    NEXUSMED_M17_STAGING_DATABASE_ENABLED: "true",
+    NEXUSMED_M17_STAGING_GATEWAY_ENABLED: "false",
+    NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED: "false",
+  };
+
+  assert.equal(isKeyRegistrationEnabled(base), false);
+
+  assert.equal(
+    isKeyRegistrationEnabled({
+      ...base,
+      NEXUSMED_KEY_REGISTRATION_ENABLED: "true",
+    }),
+    false
+  );
+
+  assert.equal(
+    isKeyRegistrationEnabled({
+      ...base,
+      NEXUSMED_M17_STAGING_KEY_REGISTRATION_ENABLED: "true",
+    }),
+    false
+  );
+});
+
+test("PR01 staging registration rejects real submission flags", () => {
+  const base = {
+    NODE_ENV: "staging",
+    WSL_DISTRO_NAME: "Ubuntu-24.04",
+    HOME: "/home/nexusmed-staging",
+    NEXUSMED_M17_STAGING_DATABASE_ENABLED: "true",
+    NEXUSMED_KEY_REGISTRATION_ENABLED: "true",
+    NEXUSMED_M17_STAGING_KEY_REGISTRATION_ENABLED: "true",
+  };
+
+  for (const flag of [
+    "NEXUSMED_M17_STAGING_GATEWAY_ENABLED",
+    "NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED",
+  ]) {
+    assert.equal(
+      isKeyRegistrationEnabled({
+        ...base,
+        [flag]: "true",
+      }),
+      false
+    );
+  }
+});
+
+test("PR01 production cannot use staging-only opt-in", () => {
+  assert.equal(
+    isKeyRegistrationEnabled({
+      NODE_ENV: "production",
+      NEXUSMED_M17_STAGING_KEY_REGISTRATION_ENABLED: "true",
+    }),
+    false
+  );
+});

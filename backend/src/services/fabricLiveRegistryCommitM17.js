@@ -18,7 +18,9 @@ function pending(reason) {
 
 function runtimeAllowed(db) {
   return (
-    isLegacyM17LiveRuntime(db) &&
+    isLegacyM17LiveRuntime(db, {
+      requireJournalDisabled: true,
+    }) &&
     typeof db?.transaction === "function"
   );
 }
