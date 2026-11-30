@@ -47,6 +47,9 @@ import {
   calculateReferralDocumentHash,
   verifyReferralDocumentHash,
 } from "../services/versionedReferralIntegrity.js";
+import {
+  resolveReferralWriteMode,
+} from "../services/referralEnvelopePolicy.js";
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
@@ -75,6 +78,27 @@ function decodeBase64(value) {
 
   return bytes;
 }
+
+// IC-02D: authenticated, read-only referral write capability.
+router.get(
+  "/referrals/capabilities",
+  requireRole("org1"),
+  (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    try {
+      const mode = resolveReferralWriteMode(process.env);
+
+      return res.json({
+        writeEnvelopeVersion: mode === "v2_only" ? 2 : 1,
+      });
+    } catch {
+      return res.status(503).json({
+        error: "Kebijakan penerimaan rujukan tidak tersedia.",
+      });
+    }
+  },
+);
 
 router.get("/storage/health", async (req, res) => {
   try {

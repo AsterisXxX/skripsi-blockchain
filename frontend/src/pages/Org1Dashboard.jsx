@@ -5,6 +5,7 @@ import { encryptFHIR } from "../services/cryptoService";
 import { encryptFHIRV2 } from "../services/cryptoServiceV2.js";
 import { validateFHIRReferralContextV3 } from "../services/validateFHIRReferralContextV3.js";
 import {
+  getReferralWriteCapabilities,
   getReferralDepartments,
   uploadReferral,
   getReferralStatus,
@@ -155,6 +156,19 @@ export default function Org1Dashboard({
 
       if (!["1", "2"].includes(requestedVersion)) {
         throw new Error("Konfigurasi versi envelope tidak valid.");
+      }
+
+      // IC-02D: fail closed before encryption and before POST.
+      // The backend remains authoritative during POST preflight.
+      const capabilities = await getReferralWriteCapabilities();
+
+      if (
+        capabilities.writeEnvelopeVersion !==
+        Number(requestedVersion)
+      ) {
+        throw new Error(
+          "Versi envelope frontend tidak cocok dengan kebijakan server."
+        );
       }
 
       let payload;

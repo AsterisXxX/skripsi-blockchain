@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   uploadReferral: vi.fn(),
   getReferralStatus: vi.fn(),
   getReferralDepartments: vi.fn(),
+  getReferralWriteCapabilities: vi.fn(),
   encryptFHIR: vi.fn(),
   convertToFHIR: vi.fn(),
 }));
@@ -20,6 +21,7 @@ vi.mock("../src/services/api", () => ({
   uploadReferral: mocks.uploadReferral,
   getReferralStatus: mocks.getReferralStatus,
   getReferralDepartments: mocks.getReferralDepartments,
+  getReferralWriteCapabilities: mocks.getReferralWriteCapabilities,
 }));
 
 vi.mock("../src/services/cryptoService", () => ({
@@ -98,6 +100,9 @@ async function submitReferral() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getReferralWriteCapabilities.mockResolvedValue({
+    writeEnvelopeVersion: 1,
+  });
 
   mocks.getReferralDepartments.mockResolvedValue([
     {
