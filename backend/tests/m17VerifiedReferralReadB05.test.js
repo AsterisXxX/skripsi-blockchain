@@ -2,6 +2,8 @@ import test, { mock, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { createRequire } from 'node:module';
+import { webcrypto } from 'node:crypto';
 import Database from 'better-sqlite3';
 import express from 'express';
 
@@ -617,6 +619,156 @@ test('B05 verified GET security acceptance', async t => {
       identity = previous;
     }
   });
+
+
+  await t.test(
+    'V16 real E2EE V2 decrypts actual verified HTTP response',
+    async () => {
+      // Isolated browser storage: no operational IndexedDB.
+      const frontendRequire = createRequire(
+        new URL('../../frontend/package.json', import.meta.url)
+      );
+      frontendRequire('fake-indexeddb/auto');
+
+      const { encryptFHIRV2 } = await import(
+        '../../frontend/src/services/cryptoServiceV2.js'
+      );
+      const { saveInstitutionKey } = await import(
+        '../../frontend/src/services/institutionKeyStorage.js'
+      );
+      const { decryptVerifiedReferral } = await import(
+        '../../frontend/src/services/decryptVerifiedReferral.js'
+      );
+
+      const id = 'B05_VERIFY_016';
+      setReceiver();
+      seed(id);
+
+      const user = {
+        userId: 'doctor-umum',
+        role: 'org2',
+        institutionId: 'org2',
+      };
+
+      const fhir = {
+        resourceType: 'Bundle',
+        type: 'collection',
+        entry: [{
+          resource: {
+            resourceType: 'Patient',
+            id: 'IC05_SYNTHETIC_PATIENT',
+          },
+        }, {
+          resource: {
+            resourceType: 'ServiceRequest',
+            id: 'IC05_SYNTHETIC_REFERRAL',
+          },
+        }],
+      };
+
+      const keys = await webcrypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        ['deriveBits']
+      );
+
+      const jwk = await webcrypto.subtle.exportKey(
+        'jwk',
+        keys.publicKey
+      );
+
+      const fingerprint = createHash('sha256')
+        .update(Buffer.concat([
+          Buffer.from([4]),
+          Buffer.from(jwk.x, 'base64url'),
+          Buffer.from(jwk.y, 'base64url'),
+        ]))
+        .digest('hex');
+
+      const receiverKey = {
+        institutionId: 'org2',
+        keyId: 'IC05_SYNTHETIC_KEY',
+        version: 1,
+        fingerprint,
+      };
+
+      const encrypted = await encryptFHIRV2(
+        fhir,
+        jwk,
+        receiverKey
+      );
+
+      assert.equal(encrypted.version, 2);
+      assert.equal(keys.privateKey.extractable, false);
+
+      // B05 seed creates the authorized synthetic referral.
+      // Replace its V1 fixture with the real V2 ciphertext.
+      db.prepare(`
+        UPDATE referral_registry
+        SET document_hash = ?
+        WHERE referral_id = ?
+      `).run(encrypted.documentHash, id);
+
+      objects.set(
+        `referrals/${id}.json`,
+        Buffer.from(JSON.stringify({
+          referralId: id,
+          payload: encrypted,
+        }))
+      );
+
+      ledgerRecords.set(id, {
+        referralId: id,
+        recordHash: encrypted.documentHash,
+      });
+
+      await saveInstitutionKey(
+        user,
+        receiverKey.keyId,
+        keys
+      );
+
+      const writesBefore = fabricWrites;
+      const minioBefore = minioReads;
+      const fabricBefore = fabricReads;
+
+      // Real HTTP request to the actual application route,
+      // backed only by synthetic storage and ledger mocks.
+      const response = await verified(id);
+
+      assert.equal(response.code, 200);
+      assert.equal(
+        response.body.status,
+        'integrity_verified'
+      );
+      assert.equal(response.body.verified, true);
+      assert.equal(response.body.ledgerHash, encrypted.documentHash);
+      assert.equal(
+        response.body.calculatedHash,
+        encrypted.documentHash
+      );
+      assert.deepEqual(response.body.payload, encrypted);
+
+      assert.equal(minioReads, minioBefore + 1);
+      assert.equal(fabricReads, fabricBefore + 1);
+      assert.equal(fabricWrites, writesBefore);
+
+      // Consume the actual HTTP response, not a hand-built
+      // integrity_verified object.
+      const decrypted = await decryptVerifiedReferral(
+        user,
+        response.body
+      );
+
+      assert.deepEqual(decrypted, fhir);
+
+      console.log('IC05_REAL_HTTP_VERIFIED_READ=PASS');
+      console.log('IC05_SAME_V2_CIPHERTEXT=PASS');
+      console.log('IC05_ORG2_DECRYPT_DISPATCH=PASS');
+      console.log('IC05_SYNTHETIC_LEDGER_ONLY=YES');
+      console.log('IC05_REAL_FABRIC_SUBMIT=NO');
+    }
+  );
 
   assert.equal(fabricWrites, 0);
 });
