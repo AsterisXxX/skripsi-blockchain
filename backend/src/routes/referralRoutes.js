@@ -1,3 +1,4 @@
+import { readSenderReferralStatus } from "../services/referralStatusService.js";
 // M17 staging unified submission route
 import { Router } from "express";
 import db from "../config/database.js";
@@ -108,6 +109,21 @@ router.get(
         error: "Daftar poli tujuan tidak tersedia.",
       });
     }
+  },
+);
+
+// B01 — authenticated sender status, strictly read-only.
+router.get(
+  "/referrals/:id/status",
+  requireRole("org1"),
+  (req, res) => {
+    const result = readSenderReferralStatus(db, {
+      referralId: req.params.id,
+      userId: req.user?.userId,
+      institutionId: req.user?.institutionId,
+    });
+
+    return res.status(result.code).json(result.body);
   },
 );
 
