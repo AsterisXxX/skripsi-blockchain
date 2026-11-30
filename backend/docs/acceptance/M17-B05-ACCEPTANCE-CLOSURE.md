@@ -1,8 +1,8 @@
 # NexusMed — M17 B05 Acceptance Closure Report
 
-**Tanggal:** 30 November 2026  
-**Branch:** `fix/m17-staging-runtime-boundary`  
-**Baseline commit:** `85c6183`  
+**Tanggal:** 30 November 2026
+**Branch:** `fix/m17-staging-runtime-boundary`
+**Baseline commit:** `85c6183`
 **Status:** CLOSED — Focused Isolated Acceptance
 
 ## 1. Ringkasan
