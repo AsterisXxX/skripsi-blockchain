@@ -50,6 +50,24 @@ export async function logout() {
   });
 }
 
+export async function getReferralWriteCapabilities() {
+  const result = await request("/referrals/capabilities", {
+    cache: "no-store",
+  });
+
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    Object.keys(result).length !== 1 ||
+    ![1, 2].includes(result.writeEnvelopeVersion)
+  ) {
+    throw new Error("Respons kebijakan envelope tidak valid.");
+  }
+
+  return result;
+}
+
 export async function getReferralDepartments() {
   const result = await request("/referral-departments");
 
@@ -138,4 +156,15 @@ export async function getVerifiedReferral(referralId) {
   }
 
   return result;
+}
+
+
+/**
+ * B02 — Read-only sender referral status.
+ * Never retries POST or triggers reconciliation.
+ */
+export async function getReferralStatus(referralId) {
+  return request(
+    `/referrals/${encodeURIComponent(referralId)}/status`
+  );
 }

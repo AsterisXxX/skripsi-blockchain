@@ -14,6 +14,15 @@ import {
   findFabricSubmissionV3,
 } from "../src/services/fabricSubmissionJournalV3.js";
 
+import {
+  migrateTxIdOwnershipCandidateV3,
+} from "../src/services/fabricSubmissionOwnershipTxIdCandidateV3.js";
+
+import {
+  migrateAdmissionCandidateV3,
+} from "../src/services/fabricAdmissionCandidateV3.js";
+
+
 const REF = "REF-SYNTH-053";
 const PAT = "PAT-SECRET-SYNTH-053";
 const HASH = "a".repeat(64);
@@ -40,6 +49,17 @@ function fixture() {
   `).run(REF, HASH);
 
   migrateFabricSubmissionJournalV3(db);
+  migrateTxIdOwnershipCandidateV3(db);
+  migrateAdmissionCandidateV3(db);
+
+  // Synthetic admission fixture only.
+  // No historical backfill or production migration.
+  db.prepare(`
+    INSERT INTO fabric_submission_admission_candidate_v3
+      (referral_id, document_hash)
+    VALUES (?, ?)
+  `).run(REF, HASH);
+
   return db;
 }
 

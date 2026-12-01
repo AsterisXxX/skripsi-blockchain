@@ -8,11 +8,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import fabricNetwork from "fabric-network";
+import { isLegacyM17GatewayRuntime } from "../config/m17StagingRuntimeGuard.js";
 
 const { Gateway, Wallets } = fabricNetwork;
 
 const BASE = "/home/nexus/nexusmed-m17";
-const STAGING_HOME = `${BASE}/data/backend-home`;
 const PROFILE = `${BASE}/data/fabric/gateway/connection-org1.json`;
 const MSP = `${BASE}/data/fabric/organizations/peerOrganizations/org1.example.com/users/User1@org1.example.com/msp`;
 
@@ -23,11 +23,7 @@ const EXPECTED = {
 };
 
 function assertStagingRuntime() {
-  if (
-    process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED !== "true" ||
-    process.env.WSL_DISTRO_NAME !== "NEXUSMED-M17" ||
-    process.env.HOME !== STAGING_HOME
-  ) {
+  if (!isLegacyM17GatewayRuntime()) {
     throw new Error("M17_STAGING_GATEWAY_DISABLED");
   }
 }

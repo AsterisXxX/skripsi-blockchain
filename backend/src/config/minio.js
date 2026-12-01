@@ -1,4 +1,7 @@
 import * as Minio from "minio";
+import { assertM17MinioConfig } from "./m17MinioConfigPolicy.js";
+
+assertM17MinioConfig(process.env);
 
 export const BUCKET = process.env.MINIO_BUCKET || "medical-referrals";
 

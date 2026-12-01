@@ -1,4 +1,4 @@
-import path from "node:path";
+import { isLegacyM17LiveRuntime } from "../config/m17StagingRuntimeGuard.js";
 
 import {
   inspectReconciliationEvidenceM17,
@@ -30,19 +30,7 @@ function pending(reason) {
 }
 
 function allowedRuntime(db) {
-  return (
-    process.env.NODE_ENV === "staging" &&
-    process.env.WSL_DISTRO_NAME === "NEXUSMED-M17" &&
-    process.env.HOME ===
-      "/home/nexus/nexusmed-m17/data/backend-home" &&
-    process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED ===
-      "true" &&
-    process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED ===
-      "true" &&
-    db?.name ===
-      "/home/nexus/nexusmed-m17/data/backend-home/" +
-      ".local/share/nexusmed/test/auth-test.db"
-  );
+  return isLegacyM17LiveRuntime(db);
 }
 
 async function readMinioDocument(objectKey) {
