@@ -25,6 +25,7 @@ async function withStagingEnv(fn) {
     NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED: "true",
     NEXUSMED_M17_STAGING_GATEWAY_ENABLED: "true",
     NEXUSMED_M17_STAGING_DATABASE_ENABLED: "true",
+    NEXUSMED_FABRIC_JOURNAL_MODE: "disabled",
   };
 
   const old = {};

@@ -317,6 +317,11 @@ export default function App() {
               <ProtectedRoute user={user} loading={sessionLoading} role="org1">
                 <Org1Dashboard
                   receiverPublicKey={receiverKeys?.publicKey}
+                  receiverRegistryKey={
+                    REGISTRY_MODE && receiverKeys?.mode === "registry"
+                      ? receiverKeys
+                      : null
+                  }
                   onSend={saveReferral}
                   keyStatus={keyStatus}
                 />

@@ -768,46 +768,53 @@ test("POST handles uncertain MinIO response", async () => {
   assert.equal(ledgerRecords.size, 0);
 });
 
-test("POST handles Fabric submission failure", async () => {
+test("M17 POST defers Fabric submission and retains pending evidence", async () => {
   fabricFault = "submit_failure";
 
   const result = await post();
 
   assert.equal(result.code, 202);
-  assert.equal(result.body.status, "pending_ledger");
+  assert.equal(result.body.status, "pending_evidence");
   assert.equal(registry().status, "pending_ledger");
   assert.equal(objects.size, 1);
   assert.equal(ledgerRecords.size, 0);
+    assert.equal(fabricReads, 0);
+    assert.equal(registry().fabric_transaction_id, null);
 });
 
-test("POST handles Fabric readback failure", async () => {
+test("M17 POST does not prematurely perform Fabric readback", async () => {
   fabricFault = "read_failure";
 
   const result = await post();
 
   assert.equal(result.code, 202);
   assert.equal(registry().status, "pending_ledger");
-  assert.equal(ledgerRecords.size, 1);
+  assert.equal(ledgerRecords.size, 0);
+    assert.equal(fabricReads, 0);
+    assert.equal(registry().fabric_transaction_id, null);
 });
 
-test("POST rejects inconsistent Fabric hash", async () => {
+test("M17 POST does not prematurely evaluate Fabric hash", async () => {
   fabricFault = "hash_mismatch";
 
   const result = await post();
 
   assert.equal(result.code, 202);
   assert.equal(registry().status, "pending_ledger");
-  assert.equal(ledgerRecords.size, 1);
+  assert.equal(ledgerRecords.size, 0);
+    assert.equal(fabricReads, 0);
+    assert.equal(registry().fabric_transaction_id, null);
 });
 
-test("POST duplicate ID cannot overwrite storage", async () => {
+test("M17 POST duplicate ID cannot overwrite storage", async () => {
   const first = await post();
   const second = await post();
 
-  assert.equal(first.code, 201);
+  assert.equal(first.code, 202);
   assert.equal(second.code, 409);
   assert.equal(objects.size, 1);
-  assert.equal(ledgerRecords.size, 1);
+  assert.equal(ledgerRecords.size, 0);
+    assert.equal(registry().fabric_transaction_id, null);
 });
 
 
@@ -833,8 +840,96 @@ async function getVerified(id = "REF-POST-TEST") {
   };
 }
 
+
+// TEST ONLY: prepare a synthetic committed fixture after
+// HTTP has persisted admission and durable ownership.
+// This does NOT prove real Fabric finality or reconciliation.
+async function commitSyntheticGetFixture(
+  referralId = "REF-POST-TEST"
+) {
+  const row = db.prepare(`
+    SELECT referral_id, document_hash, status,
+           fabric_transaction_id
+    FROM referral_registry
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  assert.ok(row);
+  assert.equal(row.status, "pending_ledger");
+  assert.equal(row.fabric_transaction_id, null);
+
+  const admission = db.prepare(`
+    SELECT document_hash
+    FROM fabric_submission_admission_candidate_v3
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  const ownership = db.prepare(`
+    SELECT owner, transaction_id, document_hash
+    FROM fabric_submission_ownership_txid_candidate_v3
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  assert.ok(admission);
+  assert.ok(ownership);
+  assert.equal(admission.document_hash, row.document_hash);
+  assert.equal(ownership.document_hash, row.document_hash);
+  assert.equal(ownership.owner, "legacy");
+
+  const expectedTxId = createHash("sha256")
+    .update("M15-P2:" + referralId)
+    .digest("hex");
+
+  assert.equal(ownership.transaction_id, expectedTxId);
+  assert.equal(calls85A.submitted, 1);
+  assert.equal(fabricReads, 0);
+  assert.equal(ledgerRecords.has(referralId), false);
+
+  const key = `referrals/${referralId}.json`;
+  assert.equal(objects.has(key), true);
+
+  // Synthetic ledger evidence in test memory only.
+  // NOT trusted Fabric reconciliation.
+  ledgerRecords.set(referralId, {
+    referralId,
+    recordHash: row.document_hash,
+  });
+
+  const { markLedgerCommitted } = await import(
+    "../src/services/referralRegistryService.js"
+  );
+
+  markLedgerCommitted(
+    db,
+    referralId,
+    ownership.transaction_id
+  );
+
+  const committed = db.prepare(`
+    SELECT status, fabric_transaction_id
+    FROM referral_registry
+    WHERE referral_id = ?
+  `).get(referralId);
+
+  assert.equal(committed.status, "committed");
+  assert.equal(
+    committed.fabric_transaction_id,
+    expectedTxId
+  );
+}
+
+async function postAndCommitSyntheticGetFixture() {
+  const result = await post();
+
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(result.body.allowRegistryCommit, false);
+
+  await commitSyntheticGetFixture();
+}
+
 test("GET authorized doctor receives verified ciphertext", async () => {
-  assert.equal((await post()).code, 201);
+  await postAndCommitSyntheticGetFixture();
 
   useReceiver();
 
@@ -845,11 +940,11 @@ test("GET authorized doctor receives verified ciphertext", async () => {
   assert.equal(result.body.calculatedHash, hash);
   assert.equal(result.body.payload.documentHash, hash);
   assert.equal(minioReads, 1);
-  assert.equal(fabricReads, 2);
+  assert.equal(fabricReads, 1);
 });
 
 test("GET wrong department cannot reach MinIO or Fabric", async () => {
-  assert.equal((await post()).code, 201);
+  await postAndCommitSyntheticGetFixture();
 
   useReceiver("doctor-saraf");
   const beforeMinio = minioReads;
@@ -863,7 +958,7 @@ test("GET wrong department cannot reach MinIO or Fabric", async () => {
 });
 
 test("GET wrong institution cannot reach storage", async () => {
-  assert.equal((await post()).code, 201);
+  await postAndCommitSyntheticGetFixture();
 
   useReceiver("doctor-org3", "org3");
   const beforeMinio = minioReads;
@@ -875,7 +970,7 @@ test("GET wrong institution cannot reach storage", async () => {
 });
 
 test("GET revoked department cannot reach storage", async () => {
-  assert.equal((await post()).code, 201);
+  await postAndCommitSyntheticGetFixture();
 
   db.prepare(`
     UPDATE user_department_assignments
@@ -907,7 +1002,7 @@ test("GET uncommitted referral is blocked", async () => {
 });
 
 test("GET detects tampered ciphertext", async () => {
-  assert.equal((await post()).code, 201);
+  await postAndCommitSyntheticGetFixture();
 
   const key = "referrals/REF-POST-TEST.json";
   const document = JSON.parse(
@@ -1180,8 +1275,11 @@ async function storeSyntheticV2ForGet() {
 
   const result = await post(requestBody({ payload }));
 
-  assert.equal(result.code, 201);
-  assert.equal(registry().status, "committed");
+  assert.equal(result.code, 202);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(result.body.allowRegistryCommit, false);
+
+  await commitSyntheticGetFixture();
 
   return payload;
 }
@@ -1313,7 +1411,7 @@ test("M15 journal Phase 1: missing schema blocks candidate submission", async ()
   const result = await post();
 
   assert.equal(result.code, 202);
-  assert.equal(result.body.status, "pending_ledger");
+  assert.equal(result.body.status, "pending_evidence");
   assert.equal(registry().status, "pending_ledger");
   assert.equal(objects.size, 1);
   assert.equal(ledgerRecords.size, 0);
@@ -1344,7 +1442,28 @@ test("M15 journal Phase 1: empty mode fails before writes", async () => {
 });
 
 
-test("M15 journal Phase 2A: HTTP invokes mocked adapter", async () => {
+
+function assertLegacyCoordinatorClaim() {
+  const claim = db.prepare(`
+    SELECT owner, transaction_id, document_hash
+    FROM fabric_submission_ownership_txid_candidate_v3
+    WHERE referral_id = ?
+  `).get("REF-POST-TEST");
+
+  assert.ok(claim);
+  assert.equal(claim.owner, "legacy");
+  assert.equal(claim.document_hash, hash);
+
+  const expectedTxId = createHash("sha256")
+    .update("M15-P2:REF-POST-TEST")
+    .digest("hex");
+
+  assert.equal(claim.transaction_id, expectedTxId);
+  assert.equal(registry().status, "pending_ledger");
+  assert.equal(registry().fabric_transaction_id, null);
+}
+
+test("M17 HTTP coordinator bypasses old journal adapter", async () => {
   const { migrateFabricSubmissionJournalV3 } =
     await import(
       "../src/services/fabricSubmissionJournalMigrationV3.js"
@@ -1357,21 +1476,25 @@ test("M15 journal Phase 2A: HTTP invokes mocked adapter", async () => {
   const result = await post();
 
   assert.equal(result.code, 202);
-  assert.equal(result.body.status, "pending_ledger");
-  assert.equal(journalAdapterCalls, 1);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(journalAdapterCalls, 0);
+  assert.equal(calls85A.submitted, 1);
+  assertLegacyCoordinatorClaim();
   assert.equal(ledgerRecords.size, 0);
   assert.equal(registry().status, "pending_ledger");
 });
 
-test("M15 journal Phase 2A: adapter failure remains pending", async () => {
+test("M17 HTTP remains independent of old adapter fault", async () => {
   process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "prepare_only";
   journalAdapterFault = true;
 
   const result = await post();
 
   assert.equal(result.code, 202);
-  assert.equal(result.body.status, "pending_ledger");
-  assert.equal(journalAdapterCalls, 1);
+  assert.equal(result.body.status, "pending_evidence");
+  assert.equal(journalAdapterCalls, 0);
+  assert.equal(calls85A.submitted, 1);
+  assertLegacyCoordinatorClaim();
   assert.equal(ledgerRecords.size, 0);
   assert.equal(registry().status, "pending_ledger");
 
@@ -1400,7 +1523,7 @@ function cleanupJournal56B() {
   `);
 }
 
-test("M15 journal Phase 2B: HTTP prepares durable attempt before fake submit", async () => {
+test("M17 HTTP records legacy ownership without journal gateway", async () => {
   const { migrateFabricSubmissionJournalV3 } =
     await import(
       "../src/services/fabricSubmissionJournalMigrationV3.js"
@@ -1416,13 +1539,12 @@ test("M15 journal Phase 2B: HTTP prepares durable attempt before fake submit", a
     const result = await post();
 
     assert.equal(result.code, 202);
-    assert.equal(result.body.status, "pending_ledger");
+    assert.equal(result.body.status, "pending_evidence");
 
-    assert.equal(journalAdapterCalls, 1);
-    assert.equal(gatewayCalls56B.factory, 1);
-    assert.equal(gatewayCalls56B.created, 1);
-    assert.equal(gatewayCalls56B.submitted, 1);
-    assert.equal(gatewayCalls56B.disconnected, 1);
+    assert.equal(gatewayCalls56B.factory, 0);
+    assert.equal(gatewayCalls56B.created, 0);
+    assert.equal(gatewayCalls56B.submitted, 0);
+    assert.equal(gatewayCalls56B.disconnected, 0);
 
     const saved = db.prepare(`
       SELECT transaction_id, status
@@ -1430,8 +1552,10 @@ test("M15 journal Phase 2B: HTTP prepares durable attempt before fake submit", a
       WHERE referral_id = ?
     `).get("REF-POST-TEST");
 
-    assert.equal(saved.transaction_id, TXID_56B);
-    assert.equal(saved.status, "prepared");
+    assert.equal(saved, undefined);
+    assert.equal(journalAdapterCalls, 0);
+    assert.equal(calls85A.submitted, 1);
+    assertLegacyCoordinatorClaim();
     assert.equal(registry().status, "pending_ledger");
 
     // The M14 mock ledger is never called.
@@ -1446,7 +1570,7 @@ test("M15 journal Phase 2B: HTTP prepares durable attempt before fake submit", a
   }
 });
 
-test("M15 journal Phase 2B: failed submit retains prepared journal", async () => {
+test("M17 HTTP ignores inactive journal submit fault", async () => {
   const { migrateFabricSubmissionJournalV3 } =
     await import(
       "../src/services/fabricSubmissionJournalMigrationV3.js"
@@ -1464,10 +1588,10 @@ test("M15 journal Phase 2B: failed submit retains prepared journal", async () =>
     const result = await post();
 
     assert.equal(result.code, 202);
-    assert.equal(result.body.status, "pending_ledger");
+    assert.equal(result.body.status, "pending_evidence");
 
-    assert.equal(gatewayCalls56B.submitted, 1);
-    assert.equal(gatewayCalls56B.disconnected, 1);
+    assert.equal(gatewayCalls56B.submitted, 0);
+    assert.equal(gatewayCalls56B.disconnected, 0);
 
     const saved = db.prepare(`
       SELECT transaction_id, status
@@ -1475,8 +1599,10 @@ test("M15 journal Phase 2B: failed submit retains prepared journal", async () =>
       WHERE referral_id = ?
     `).get("REF-POST-TEST");
 
-    assert.equal(saved.transaction_id, TXID_56B);
-    assert.equal(saved.status, "prepared");
+    assert.equal(saved, undefined);
+    assert.equal(journalAdapterCalls, 0);
+    assert.equal(calls85A.submitted, 1);
+    assertLegacyCoordinatorClaim();
     assert.equal(registry().status, "pending_ledger");
 
     assert.equal(

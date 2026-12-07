@@ -1,13 +1,11 @@
 import {
   inspectLiveReconciliationM17,
 } from "./fabricLiveReconciliationM17.js";
+import { isLegacyM17LiveRuntime } from "../config/m17StagingRuntimeGuard.js";
 
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
 const HASH = /^[a-f0-9]{64}$/;
 
-const STAGING_DB =
-  "/home/nexus/nexusmed-m17/data/backend-home/" +
-  ".local/share/nexusmed/test/auth-test.db";
 
 function pending(reason) {
   return Object.freeze({
@@ -20,14 +18,10 @@ function pending(reason) {
 
 function runtimeAllowed(db) {
   return (
-    process.env.NODE_ENV === "staging" &&
-    process.env.WSL_DISTRO_NAME === "NEXUSMED-M17" &&
-    process.env.HOME ===
-      "/home/nexus/nexusmed-m17/data/backend-home" &&
-    process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED === "true" &&
-    process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED === "true" &&
-    db?.name === STAGING_DB &&
-    typeof db.transaction === "function"
+    isLegacyM17LiveRuntime(db, {
+      requireJournalDisabled: true,
+    }) &&
+    typeof db?.transaction === "function"
   );
 }
 

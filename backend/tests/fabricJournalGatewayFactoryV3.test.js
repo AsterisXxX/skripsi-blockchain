@@ -11,18 +11,18 @@ test("default journal Gateway factory fails closed", async () => {
     error => {
       assert.equal(
         error.message,
-        "M15_GATEWAY_NOT_CONFIGURED"
+        "M17_STAGING_GATEWAY_DISABLED"
       );
       return true;
     }
   );
 });
 
-test("factory rejects regardless of arguments", async () => {
+test("disabled runtime rejects regardless of arguments", async () => {
   await assert.rejects(
     createJournalGatewayV3({
       referralId: "REF-SYNTH-056A",
     }),
-    /M15_GATEWAY_NOT_CONFIGURED/
+    /M17_STAGING_GATEWAY_DISABLED/
   );
 });

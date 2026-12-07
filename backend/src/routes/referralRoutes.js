@@ -1,6 +1,11 @@
+import { readSenderReferralStatus } from "../services/referralStatusService.js";
 // M17 staging unified submission route
 import { Router } from "express";
 import db from "../config/database.js";
+import {
+  isLegacyM17LiveRuntime,
+  isUbuntuM17HostRuntime,
+} from "../config/m17StagingRuntimeGuard.js";
 import {
   decideFabricJournalPathV3,
 } from "../services/fabricJournalDowngradeGuardV3.js";
@@ -45,6 +50,9 @@ import {
   calculateReferralDocumentHash,
   verifyReferralDocumentHash,
 } from "../services/versionedReferralIntegrity.js";
+import {
+  resolveReferralWriteMode,
+} from "../services/referralEnvelopePolicy.js";
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
@@ -73,6 +81,27 @@ function decodeBase64(value) {
 
   return bytes;
 }
+
+// IC-02D: authenticated, read-only referral write capability.
+router.get(
+  "/referrals/capabilities",
+  requireRole("org1"),
+  (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    try {
+      const mode = resolveReferralWriteMode(process.env);
+
+      return res.json({
+        writeEnvelopeVersion: mode === "v2_only" ? 2 : 1,
+      });
+    } catch {
+      return res.status(503).json({
+        error: "Kebijakan penerimaan rujukan tidak tersedia.",
+      });
+    }
+  },
+);
 
 router.get("/storage/health", async (req, res) => {
   try {
@@ -110,7 +139,29 @@ router.get(
   },
 );
 
+// B01 — authenticated sender status, strictly read-only.
+router.get(
+  "/referrals/:id/status",
+  requireRole("org1"),
+  (req, res) => {
+    const result = readSenderReferralStatus(db, {
+      referralId: req.params.id,
+      userId: req.user?.userId,
+      institutionId: req.user?.institutionId,
+    });
+
+    return res.status(result.code).json(result.body);
+  },
+);
+
 router.post("/referrals", requireRole("org1"), async (req, res) => {
+  if (isUbuntuM17HostRuntime()) {
+    return res.status(503).json({
+      status: "unavailable",
+      reason: "M17_UBUNTU_SUBMISSION_NOT_AUTHORIZED",
+    });
+  }
+
   try {
     // M15_EARLY_SCHEMA_PREFLIGHT_V3
     // OFFLINE CANDIDATE ONLY.
@@ -219,26 +270,16 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       }
     }
 
-    if (realFabricSubmissionEnabled) {
-      const expectedDatabase =
-        "/home/nexus/nexusmed-m17/data/backend-home/" +
-        ".local/share/nexusmed/test/auth-test.db";
-
-      if (
-        process.env.NODE_ENV !== "staging" ||
-        process.env.WSL_DISTRO_NAME !== "NEXUSMED-M17" ||
-        process.env.HOME !==
-          "/home/nexus/nexusmed-m17/data/backend-home" ||
-        process.env.NEXUSMED_M17_STAGING_DATABASE_ENABLED !== "true" ||
-        process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED !== "true" ||
-        process.env.NEXUSMED_FABRIC_JOURNAL_MODE !== "disabled" ||
-        db.name !== expectedDatabase
-      ) {
-        return res.status(503).json({
-          status: "unavailable",
-          reason: "M17_REAL_SUBMISSION_RUNTIME_REJECTED",
-        });
-      }
+    if (
+      realFabricSubmissionEnabled &&
+      !isLegacyM17LiveRuntime(db, {
+        requireJournalDisabled: true,
+      })
+    ) {
+      return res.status(503).json({
+        status: "unavailable",
+        reason: "M17_REAL_SUBMISSION_RUNTIME_REJECTED",
+      });
     }
 
     if (realFabricSubmissionEnabled) {

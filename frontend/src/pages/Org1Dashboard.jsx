@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { convertToFHIR } from "../utils/fhirConverter";
 import { encryptFHIR } from "../services/cryptoService";
-import { getReferralDepartments, uploadReferral } from "../services/api";
+import { encryptFHIRV2 } from "../services/cryptoServiceV2.js";
+import { validateFHIRReferralContextV3 } from "../services/validateFHIRReferralContextV3.js";
+import {
+  getReferralWriteCapabilities,
+  getReferralDepartments,
+  uploadReferral,
+  getReferralStatus,
+} from "../services/api";
 
 const syntheticReferralEnabled =
   import.meta.env.DEV ||
@@ -27,6 +34,7 @@ const initial = {
 
 export default function Org1Dashboard({
   receiverPublicKey,
+  receiverRegistryKey = null,
   onSend,
   keyStatus,
 }) {
@@ -34,6 +42,10 @@ export default function Org1Dashboard({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [pendingReferral, setPendingReferral] = useState(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [recoveryId, setRecoveryId] = useState("");
   const [departments, setDepartments] = useState([]);
   const [departmentsLoading, setDepartmentsLoading] = useState(true);
   const [departmentsError, setDepartmentsError] = useState("");
@@ -89,10 +101,27 @@ export default function Org1Dashboard({
     setError("");
   }
 
+  function holdUnconfirmedReferral(referralId, documentHash, reason) {
+    setPendingReferral({ referralId, documentHash });
+    setRecoveryId(referralId);
+    setStatusMessage(
+      `${reason} ID: ${referralId}. ` +
+      "Jangan kirim ulang sebelum rekonsiliasi."
+    );
+  }
+
   async function handleSubmit(event) {
     event.preventDefault();
     setMessage("");
     setError("");
+    if (pendingReferral) {
+      setError(
+        `Rujukan ${pendingReferral.referralId} belum dikonfirmasi. ` +
+        "Periksa statusnya sebelum melakukan pengiriman lain."
+      );
+      return;
+    }
+
     setBusy(true);
     try {
       if (!receiverPublicKey) throw new Error("Kunci publik Org2 belum siap.");
@@ -110,31 +139,169 @@ export default function Org1Dashboard({
         throw new Error("Poli tujuan belum valid. Muat ulang halaman.");
       }
       const fhir = convertToFHIR(form);
-      const payload = await encryptFHIR(fhir, receiverPublicKey);
       const referralId = form.referralId.trim();
+
+      // Validate synthetic FHIR identifiers before encryption.
+      // This is consistency validation, not authorization or AAD binding.
+      validateFHIRReferralContextV3(fhir, {
+        referralId,
+        patientId: form.patientId.trim(),
+        senderInstitutionId: "org1",
+        receiverInstitutionId: "org2",
+        targetDepartmentId: selectedDepartment.id,
+      });
+
+      const requestedVersion =
+        import.meta.env.VITE_REFERRAL_ENVELOPE_VERSION ?? "1";
+
+      if (!["1", "2"].includes(requestedVersion)) {
+        throw new Error("Konfigurasi versi envelope tidak valid.");
+      }
+
+      // IC-02D: fail closed before encryption and before POST.
+      // The backend remains authoritative during POST preflight.
+      const capabilities = await getReferralWriteCapabilities();
+
+      if (
+        capabilities.writeEnvelopeVersion !==
+        Number(requestedVersion)
+      ) {
+        throw new Error(
+          "Versi envelope frontend tidak cocok dengan kebijakan server."
+        );
+      }
+
+      let payload;
+
+      if (requestedVersion === "2") {
+        if (
+          receiverRegistryKey?.mode !== "registry" ||
+          receiverRegistryKey.role !== "org1" ||
+          receiverRegistryKey.institutionId !== "org2" ||
+          !receiverRegistryKey.publicKeyJwk
+        ) {
+          throw new Error(
+            "Envelope V2 membutuhkan kunci Org2 dari registry."
+          );
+        }
+
+        const receiverIdentity = {
+          institutionId: receiverRegistryKey.institutionId,
+          keyId: receiverRegistryKey.keyId,
+          version: receiverRegistryKey.version,
+          fingerprint: receiverRegistryKey.fingerprint,
+        };
+
+        payload = await encryptFHIRV2(
+          fhir,
+          receiverRegistryKey.publicKeyJwk,
+          receiverIdentity,
+        );
+      } else {
+        payload = await encryptFHIR(fhir, receiverPublicKey);
+      }
       // Upload only when synthetic referral testing is enabled.
       if (syntheticReferralEnabled) {
-        const result = await uploadReferral(
-          referralId,
-          payload,
-          form.patientId.trim(),
-          form.targetDepartmentId,
-        );
-        if (result.documentHash !== payload.documentHash) {
-          throw new Error("Hash respons server tidak sesuai.");
-        }
-        if (result.status !== "stored_hybrid") {
-          const reason =
-            result.status === "pending_storage"
-              ? "Penyimpanan ciphertext belum terkonfirmasi."
-              : result.status === "pending_ledger"
-                ? "Ciphertext tersimpan, tetapi ledger belum terkonfirmasi."
-                : "Status transaksi hybrid belum dapat dikonfirmasi.";
+        let result;
+
+        try {
+          result = await uploadReferral(
+            referralId,
+            payload,
+            form.patientId.trim(),
+            form.targetDepartmentId,
+          );
+        } catch (submissionError) {
+          // Once POST has been attempted, its outcome may
+          // be unknown even if the browser sees an error.
+          setPendingReferral({
+            referralId,
+            documentHash: payload.documentHash,
+          });
+          setRecoveryId(referralId);
+          setStatusMessage(
+            `Status pengiriman ${referralId} belum diketahui. ` +
+            "Periksa status sebelum mengambil tindakan lain."
+          );
+
+          if (
+            submissionError.status === 401 ||
+            submissionError.message === "Sesi tidak valid."
+          ) {
+            throw new Error("Sesi tidak valid.", {
+              cause: submissionError,
+            });
+          }
 
           throw new Error(
-            `${reason} ID: ${referralId}. ` +
-              "Jangan kirim ulang dengan ID baru; " +
-              "periksa status transaksi terlebih dahulu.",
+            "Respons pengiriman tidak dapat dipastikan. " +
+            "Jangan mengirim ulang, termasuk dengan ID baru. " +
+            `Periksa status rujukan ${referralId}.`,
+            { cause: submissionError },
+          );
+        }
+        if (result.documentHash !== payload.documentHash) {
+          holdUnconfirmedReferral(
+            referralId,
+            payload.documentHash,
+            "Hash respons server tidak sesuai."
+          );
+
+          throw new Error(
+            "Hash respons server tidak sesuai. " +
+            "Status transaksi belum dapat dipastikan. " +
+            "Jangan kirim ulang; periksa ID rujukan."
+          );
+        }
+        const pendingStatuses = [
+          "pending_storage",
+          "pending_ledger",
+          "pending_evidence",
+          "pending_review",
+        ];
+
+        if (pendingStatuses.includes(result.status)) {
+          setPendingReferral({
+            referralId,
+            documentHash: payload.documentHash,
+          });
+          setRecoveryId(referralId);
+
+          const pendingDescriptions = {
+            pending_storage:
+              "Penyimpanan ciphertext belum terkonfirmasi.",
+            pending_ledger:
+              "Ciphertext tersimpan, tetapi ledger belum terkonfirmasi.",
+            pending_evidence:
+              "Bukti finality Fabric belum terverifikasi.",
+            pending_review:
+              "Transaksi memerlukan rekonsiliasi.",
+          };
+
+          setStatusMessage(
+            pendingDescriptions[result.status] +
+            ` ID: ${referralId}. Jangan kirim ulang.`
+          );
+
+          setMessage(
+            "Status belum committed. Jangan kirim ulang. " +
+            "Gunakan tombol Cek Status Rujukan."
+          );
+
+          // Do not invoke onSend or clear the form for pending.
+          return;
+        }
+
+        if (result.status !== "stored_hybrid") {
+          holdUnconfirmedReferral(
+            referralId,
+            payload.documentHash,
+            "Status submission tidak dikenali."
+          );
+
+          throw new Error(
+            "Status submission tidak dikenali. " +
+            "Jangan mengirim ulang sebelum memeriksa transaksi."
           );
         }
       }
@@ -158,6 +325,72 @@ export default function Org1Dashboard({
       setError(e.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleCheckStatus() {
+    if (statusBusy) return;
+
+    const referralId = (
+      pendingReferral?.referralId || recoveryId
+    ).trim();
+
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(referralId)) {
+      setError("Masukkan ID rujukan yang valid.");
+      return;
+    }
+
+    setStatusBusy(true);
+    setError("");
+
+    try {
+      const result = await getReferralStatus(referralId);
+
+      if (result.referralId !== referralId) {
+        throw new Error("ID respons status tidak sesuai.");
+      }
+
+      if (result.status === "committed") {
+        if (
+          typeof result.transactionId !== "string" ||
+          !/^[a-fA-F0-9]{64}$/.test(result.transactionId)
+        ) {
+          throw new Error("TxID committed tidak valid.");
+        }
+
+        setStatusMessage(
+          `Rujukan ${result.referralId} sudah committed. ` +
+          `TxID: ${result.transactionId}`
+        );
+
+        setMessage("Finality registry sudah terkonfirmasi.");
+        setPendingReferral(null);
+
+        // Deliberately do not call onSend here:
+        // the original encrypted payload is not persisted
+        // in a verified client-side delivery contract.
+        return;
+      }
+
+      if (
+        result.status === "pending_storage" ||
+        result.status === "pending_ledger"
+      ) {
+        setStatusMessage(
+          `Rujukan ${result.referralId}: ${result.status}. ` +
+          "Belum committed; jangan kirim ulang."
+        );
+        return;
+      }
+
+      throw new Error("Status registry tidak dikenali.");
+    } catch (e) {
+      setError(
+        `Pemeriksaan status belum berhasil: ${e.message}. ` +
+        "Jangan melakukan pengiriman ulang otomatis."
+      );
+    } finally {
+      setStatusBusy(false);
     }
   }
 
@@ -308,6 +541,7 @@ export default function Org1Dashboard({
         </p>
         <button type="submit" disabled={
             busy ||
+            Boolean(pendingReferral) ||
             !receiverPublicKey ||
             departmentsLoading ||
             Boolean(departmentsError) ||
@@ -324,8 +558,52 @@ export default function Org1Dashboard({
           {keyStatus}
         </p>
       )}
+      {syntheticReferralEnabled && (
+        <div className="result">
+          <label>
+            Periksa status rujukan berdasarkan ID
+            <input
+              value={pendingReferral?.referralId ?? recoveryId}
+              readOnly={Boolean(pendingReferral)}
+              maxLength={80}
+              placeholder="Contoh: REF-2026-001"
+              onChange={(event) => setRecoveryId(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            disabled={
+              statusBusy ||
+              !(pendingReferral?.referralId || recoveryId.trim())
+            }
+            onClick={handleCheckStatus}
+          >
+            {statusBusy
+              ? "Memeriksa status..."
+              : "Cek Status Rujukan"}
+          </button>
+          <p className="muted small-note">
+            Pemeriksaan ini hanya membaca registry.
+            Status tidak ditemukan bukan bukti bahwa
+            pengiriman sebelumnya aman untuk diulang.
+          </p>
+        </div>
+      )}
+      {pendingReferral && (
+        <div className="result" role="status">
+          <p>
+            Rujukan {pendingReferral.referralId} belum committed.
+          </p>
+        </div>
+      )}
+      {statusMessage && (
+        <p className="muted" role="status">{statusMessage}</p>
+      )}
       {message && (
-        <div className="result success-note" role="status">
+        <div
+          className={pendingReferral ? "result" : "result success-note"}
+          role="status"
+        >
           {message}
         </div>
       )}

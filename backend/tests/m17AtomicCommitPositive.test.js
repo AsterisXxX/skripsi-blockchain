@@ -42,6 +42,7 @@ function setEnvironment() {
     HOME: "/home/nexus/nexusmed-m17/data/backend-home",
     NEXUSMED_M17_STAGING_GATEWAY_ENABLED: "true",
     NEXUSMED_M17_STAGING_DATABASE_ENABLED: "true",
+    NEXUSMED_FABRIC_JOURNAL_MODE: "disabled",
   };
 
   const previous = {};
@@ -160,6 +161,34 @@ async function commit(db) {
 const restoreEnvironment = setEnvironment();
 
 try {
+  test("PR01 direct commit rejects active journal", async () => {
+  const f = fixture();
+  const previous = process.env.NEXUSMED_FABRIC_JOURNAL_MODE;
+
+  try {
+    process.env.NEXUSMED_FABRIC_JOURNAL_MODE = "prepare_only";
+
+    const result = await commit(f.db);
+
+    assert.equal(result.status, "pending_evidence");
+    assert.equal(result.reason, "M17_COMMIT_RUNTIME_REJECTED");
+    assert.equal(result.allowFabricRetry, false);
+    assert.equal(result.allowRegistryCommit, false);
+
+    assert.deepEqual(f.row(), {
+      status: "pending_ledger",
+      fabric_transaction_id: null,
+    });
+  } finally {
+    if (previous === undefined) {
+      delete process.env.NEXUSMED_FABRIC_JOURNAL_MODE;
+    } else {
+      process.env.NEXUSMED_FABRIC_JOURNAL_MODE = previous;
+    }
+
+    f.close();
+  }
+});
   test("C9 valid evidence commits registry atomically", async () => {
     const f = fixture();
 
