@@ -6,8 +6,12 @@ import {
 import { authenticateAdmin } from "../services/adminAuthService.js";
 import { authenticateStaff } from "../services/staffAuthService.js";
 import db from "../config/database.js";
+import {
+  loadSession,
+  saveSession,
+  deleteSession,
+} from "../services/sessionStore.js";
 
-const sessions = new Map();
 const SESSION_MS = 8 * 60 * 60 * 1000;
 
 function hashToken(token) {
@@ -32,17 +36,17 @@ function getSession(req) {
   if (!token) return null;
 
   const key = hashToken(token);
-  const session = sessions.get(key);
+  const session = loadSession(key);
 
   if (!session) return null;
 
   if (Date.now() >= session.expiresAt) {
-    sessions.delete(key);
+    deleteSession(key);
     return null;
   }
 
   if (!session.userId) {
-    sessions.delete(key);
+    deleteSession(key);
     return null;
   }
 
@@ -121,7 +125,7 @@ function getSession(req) {
     }
 
     if (!valid) {
-      sessions.delete(key);
+      deleteSession(key);
       return null;
     }
   }
@@ -184,7 +188,7 @@ export function login(req, res) {
 
   const token = randomBytes(32).toString("hex");
 
-  sessions.set(hashToken(token), {
+  saveSession(hashToken(token), {
     ...user,
     expiresAt: Date.now() + SESSION_MS,
   });
@@ -248,7 +252,7 @@ export function me(req, res) {
 export function logout(req, res) {
   const token = parseCookies(req.headers.cookie).nexusmed_session;
 
-  if (token) sessions.delete(hashToken(token));
+  if (token) deleteSession(hashToken(token));
 
   res.clearCookie("nexusmed_session", {
     httpOnly: true,
