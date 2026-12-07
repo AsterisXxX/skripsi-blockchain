@@ -2,7 +2,10 @@ import { readSenderReferralStatus } from "../services/referralStatusService.js";
 // M17 staging unified submission route
 import { Router } from "express";
 import db from "../config/database.js";
-import { isLegacyM17LiveRuntime } from "../config/m17StagingRuntimeGuard.js";
+import {
+  isLegacyM17LiveRuntime,
+  isUbuntuM17HostRuntime,
+} from "../config/m17StagingRuntimeGuard.js";
 import {
   decideFabricJournalPathV3,
 } from "../services/fabricJournalDowngradeGuardV3.js";
@@ -152,6 +155,13 @@ router.get(
 );
 
 router.post("/referrals", requireRole("org1"), async (req, res) => {
+  if (isUbuntuM17HostRuntime()) {
+    return res.status(503).json({
+      status: "unavailable",
+      reason: "M17_UBUNTU_SUBMISSION_NOT_AUTHORIZED",
+    });
+  }
+
   try {
     // M15_EARLY_SCHEMA_PREFLIGHT_V3
     // OFFLINE CANDIDATE ONLY.

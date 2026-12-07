@@ -15,7 +15,16 @@ import {
   evaluateFabricJournalPolicyV3,
 } from "./fabricJournalIntegrationPolicyV3.js";
 
+import {
+  claimUbuntuM17StrictCandidate,
+} from "./m17UbuntuStrictClaimCandidate.js";
+
+import {
+  isUbuntuM17HostRuntime,
+} from "../config/m17StagingRuntimeGuard.js";
+
 const OWNERS = new Set(["legacy", "journal"]);
+const CLAIM_POLICIES = new Set(["existing", "ubuntu_strict"]);
 
 export async function coordinateFabricSubmissionCandidateV3({
   db,
@@ -27,6 +36,7 @@ export async function coordinateFabricSubmissionCandidateV3({
   documentHash,
   timestamp,
   storageConfirmed = false,
+  claimPolicy = "existing",
 } = {}) {
   if (
     !db ||
@@ -34,6 +44,7 @@ export async function coordinateFabricSubmissionCandidateV3({
     !contract ||
     typeof contract.createTransaction !== "function" ||
     !OWNERS.has(owner) ||
+    !CLAIM_POLICIES.has(claimPolicy) ||
     typeof patientId !== "string" ||
     !/^[A-Za-z0-9_-]{1,80}$/.test(patientId) ||
     receiverId !== "Org2MSP" ||
@@ -42,9 +53,16 @@ export async function coordinateFabricSubmissionCandidateV3({
     throw new Error("COORDINATOR_PRECONDITION_FAILED");
   }
 
+  // No live submission is authorized on the Ubuntu host.
+  // This candidate integration is development/offline only.
+  if (isUbuntuM17HostRuntime()) {
+    throw new Error("M17_UBUNTU_LIVE_SUBMISSION_NOT_AUTHORIZED");
+  }
+
   // M17: verify independently persisted submission
   // metadata before creating a Fabric transaction.
   const requireContext =
+    claimPolicy === "ubuntu_strict" ||
     process.env.NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED === "true" ||
     process.env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED === "true";
 
@@ -124,13 +142,18 @@ export async function coordinateFabricSubmissionCandidateV3({
 
   // Mandatory durable preparation before submission.
   // Claim failure must propagate without submitting.
-  const claim = claimAdmittedSubmissionCandidateV3(db, {
+  const claimInput = {
     referralId,
     documentHash,
+    patientId,
     owner,
     transactionId,
     timestamp,
-  });
+  };
+
+  const claim = claimPolicy === "ubuntu_strict"
+    ? claimUbuntuM17StrictCandidate(db, claimInput)
+    : claimAdmittedSubmissionCandidateV3(db, claimInput);
 
   if (
     claim.status !== "claimed" ||

@@ -54,6 +54,25 @@ export const UBUNTU_M17_DB = join(
   ".local/share/nexusmed/test/auth-test.db"
 );
 
+/**
+ * Ubuntu staging host identity.
+ *
+ * Independent of environment flags so a misconfigured
+ * gateway or real-submit flag cannot bypass HTTP denial.
+ */
+export function isUbuntuM17HostRuntime(
+  identity = {
+    username: userInfo().username,
+    uid: process.getuid?.(),
+  }
+) {
+  return (
+    identity?.username === "nexusmed-staging" &&
+    Number.isInteger(identity?.uid) &&
+    identity.uid > 0
+  );
+}
+
 export function isUbuntuM17DatabaseRuntime(
   env = process.env,
   identity = {
@@ -65,9 +84,7 @@ export function isUbuntuM17DatabaseRuntime(
     env.NODE_ENV === "staging" &&
     env.WSL_DISTRO_NAME === "Ubuntu-24.04" &&
     env.HOME === UBUNTU_M17_HOME &&
-    identity.username === "nexusmed-staging" &&
-    Number.isInteger(identity.uid) &&
-    identity.uid > 0 &&
+    isUbuntuM17HostRuntime(identity) &&
     env.NEXUSMED_M17_STAGING_DATABASE_ENABLED === "true" &&
     env.NEXUSMED_M17_STAGING_GATEWAY_ENABLED !== "true" &&
     env.NEXUSMED_M17_HTTP_REAL_SUBMIT_ENABLED !== "true"
