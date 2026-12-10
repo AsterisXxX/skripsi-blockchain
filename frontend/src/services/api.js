@@ -15,11 +15,29 @@ async function request(path, options = {}) {
     },
   });
 
-  const result = await response.json();
+  const contentType =
+    response.headers.get("content-type") || "";
+
+  let result;
+
+  if (contentType.includes("application/json")) {
+    try {
+      result = await response.json();
+    } catch {
+      throw new Error(
+        "Respons JSON dari server tidak valid."
+      );
+    }
+  } else {
+    throw new Error(
+      `Server mengembalikan respons non-JSON (HTTP ${response.status}). ` +
+      "Periksa koneksi API dan endpoint backend."
+    );
+  }
 
   if (!response.ok) {
     const error = new Error(
-      result.error || `Request gagal: HTTP ${response.status}`,
+      result?.error || `Request gagal: HTTP ${response.status}`,
     );
     error.status = response.status;
     error.data = result;
