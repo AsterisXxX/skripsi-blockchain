@@ -149,10 +149,8 @@ export async function verifyHybridReferral(referralId) {
 }
 
 export async function getVerifiedReferral(referralId) {
-  if (!syntheticReferralEnabled) {
-    throw new Error("Penerimaan hybrid hanya tersedia pada development lokal.");
-  }
-
+  // Reading an existing referral is not synthetic submission.
+  // Backend enforces Org2 authorization and integrity verification.
   let result;
 
   try {
