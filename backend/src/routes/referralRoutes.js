@@ -13,6 +13,10 @@ import {
 } from "../middleware/referralAccess.js";
 
 import { createHash } from "node:crypto";
+import {
+  calculateReferralDocumentHash,
+  verifyReferralDocumentHash,
+} from "../services/versionedReferralIntegrity.js";
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
@@ -366,11 +370,18 @@ router.get(
       });
     }
 
-    const ciphertext = decodeBase64(document.payload.ciphertext);
+    let calculatedHash;
 
-    const calculatedHash = createHash("sha256")
-      .update(ciphertext)
-      .digest("hex");
+    try {
+      calculatedHash = calculateReferralDocumentHash(
+        document.payload
+      );
+    } catch {
+      return res.status(422).json({
+        status: "invalid_document",
+        error: "Format envelope rujukan tidak valid.",
+      });
+    }
 
     let ledger;
 
@@ -388,11 +399,26 @@ router.get(
     const ledgerHash = ledger.recordHash;
     const payloadHash = document.payload.documentHash;
 
-    const isValid =
+    let integrityContractValid = false;
+
+    if (
       ledger.referralId === id &&
       calculatedHash === ledgerHash &&
       calculatedHash === payloadHash &&
-      calculatedHash === req.referralMetadata.document_hash;
+      calculatedHash === req.referralMetadata.document_hash
+    ) {
+      try {
+        verifyReferralDocumentHash(
+          document.payload,
+          ledgerHash
+        );
+        integrityContractValid = true;
+      } catch {
+        integrityContractValid = false;
+      }
+    }
+
+    const isValid = integrityContractValid;
 
     if (!isValid) {
       return res.status(409).json({
