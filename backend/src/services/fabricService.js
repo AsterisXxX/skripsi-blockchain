@@ -1,12 +1,18 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  resolveLegacyFabricNetworkRoot,
+} from "./legacyFabricNetworkRoot.js";
 import { fileURLToPath } from "node:url";
 import fabricNetwork from "fabric-network";
 
 const { Gateway, Wallets, DefaultEventHandlerStrategies } = fabricNetwork;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const networkRoot = path.resolve(here, "../../../fabric-samples/test-network");
+const networkRoot = resolveLegacyFabricNetworkRoot({
+  serviceDirectory: here,
+  configuredRoot: process.env.NEXUSMED_LEGACY_FABRIC_NETWORK_ROOT,
+});
 
 const orgRoot = path.join(
   networkRoot,
