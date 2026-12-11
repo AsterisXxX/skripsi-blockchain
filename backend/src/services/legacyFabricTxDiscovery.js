@@ -8,6 +8,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveLegacyFabricNetworkRoot } from "./legacyFabricNetworkRoot.js";
 import { createRequire } from "node:module";
 import fabricNetwork from "fabric-network";
 
@@ -21,10 +22,10 @@ const CHAINCODE = "rujukan";
 const MAX_BLOCKS = 64;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = path.resolve(
-  here,
-  "../../../fabric-samples/test-network"
-);
+const root = resolveLegacyFabricNetworkRoot({
+  serviceDirectory: here,
+  configuredRoot: process.env.NEXUSMED_LEGACY_FABRIC_NETWORK_ROOT,
+});
 
 const org = path.join(
   root,
