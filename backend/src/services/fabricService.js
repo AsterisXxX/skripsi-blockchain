@@ -30,7 +30,7 @@ async function firstFile(directory) {
   return path.join(directory, files[0]);
 }
 
-async function connectFabric() {
+export async function connectFabric() {
   const profilePath = path.join(orgRoot, "connection-org1.json");
   const profile = JSON.parse(await fs.readFile(profilePath, "utf8"));
 

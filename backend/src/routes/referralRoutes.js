@@ -1,9 +1,9 @@
+import { isReferralAdmissionAllowed } from "../services/productionAcceptanceGuard.js";
 import { readSenderReferralStatus } from "../services/referralStatusService.js";
 import { Router } from "express";
 import db from "../config/database.js";
 import {
   createReferralIntent,
-  markLedgerCommitted,
 } from "../services/referralRegistryService.js";
 import {
   storeReferralCiphertext,
@@ -20,9 +20,12 @@ import {
 import { minioClient, BUCKET, checkMinio } from "../config/minio.js";
 import { requireRole } from "../middleware/auth.js";
 import {
-  createReferralOnFabric,
   getReferralFromFabric,
+  connectFabric,
 } from "../services/fabricService.js";
+import {
+  isProductionAttemptSchemaReady, submitProductionReferral,
+} from "../services/productionReferralSubmission.js";
 
 import {
   findAvailableReferralDepartments,
@@ -112,11 +115,25 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
   // Legacy recovery is disabled by default.
   // Explicit authorization alone does not confer production readiness.
   if (
-    process.env.NEXUSMED_LEGACY_REFERRAL_WRITE_ENABLED !== "true"
+    process.env.NEXUSMED_LEGACY_REFERRAL_WRITE_ENABLED !== "true" ||
+    process.env.NEXUSMED_PRODUCTION_REFERRAL_SUBMISSION_ENABLED !== "true" ||
+    !isProductionAttemptSchemaReady(db)
   ) {
     return res.status(503).json({
       status: "unavailable",
       reason: "LEGACY_REFERRAL_SUBMISSION_DISABLED",
+    });
+  }
+
+  // Fail closed: enforce explicit referral admission mode before writes.
+  // Acceptance mode allows only the approved synthetic referral ID.
+  // Production mode still requires both write gates and schema readiness.
+  if (!isReferralAdmissionAllowed(req.body?.referralId)) {
+    return res.status(403).json({
+      status: "forbidden",
+      reason: process.env.NEXUSMED_REFERRAL_ADMISSION_MODE === "production"
+        ? "PRODUCTION_REFERRAL_NOT_AUTHORIZED"
+        : "ACCEPTANCE_REFERRAL_ID_NOT_AUTHORIZED",
     });
   }
 
@@ -278,54 +295,23 @@ router.post("/referrals", requireRole("org1"), async (req, res) => {
       });
     }
 
-    let ledger;
+    const result = await submitProductionReferral({
+      db, gatewayFactory: connectFabric, minioClient, bucket: BUCKET,
+      referralId, patientId, documentHash: hash, timestamp: document.storedAt,
+    });
 
-    try {
-      ledger = await createReferralOnFabric({
-        referralId,
-        patientId,
-        receiverId: "Org2MSP",
-        documentHash: hash,
-        timestamp: document.storedAt,
-      });
-
-      const committedRecord = await getReferralFromFabric(referralId);
-
-      if (
-        committedRecord.referralId !== referralId ||
-        committedRecord.recordHash !== hash
-      ) {
-        throw new Error(
-          "FABRIC_RECORD_MISMATCH: review reconciliation before retry"
-        );
-      }
-
-      markLedgerCommitted(
-        db,
-        referralId,
-        ledger.transactionId,
-      );
-    } catch (fabricError) {
-      console.error("Commit Fabric belum terkonfirmasi:", fabricError);
-
+    if (result.status !== "committed") {
       return res.status(202).json({
-        status: "pending_ledger",
-        referralId,
-        objectKey: key,
-        documentHash: hash,
-        message:
-          "Ciphertext tersimpan di MinIO, tetapi commit Fabric belum " +
-          "terkonfirmasi. Jangan mengirim ulang sebelum rekonsiliasi.",
+        status: "pending_ledger", referralId, objectKey: key,
+        documentHash: hash, reason: result.reason,
+        message: "Submission belum terkonfirmasi; jangan kirim ulang. Perlu rekonsiliasi.",
       });
     }
 
     return res.status(201).json({
-      status: "stored_hybrid",
-      referralId,
-      objectKey: key,
-      documentHash: hash,
-      transactionId: ledger.transactionId,
-      message: "Ciphertext tersimpan di MinIO dan hash tercatat di Fabric.",
+      status: "stored_hybrid", referralId, objectKey: key,
+      documentHash: hash, transactionId: result.transactionId,
+      message: "Ciphertext dan finalitas ledger terverifikasi.",
     });
   } catch (error) {
     console.error("Upload MinIO:", error.message);
